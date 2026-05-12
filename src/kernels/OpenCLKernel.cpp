@@ -4,8 +4,6 @@
 #include <string>
 
 const char* kDomeLensFisheyeOpenCLSource = R"CLC(
-#pragma OPENCL EXTENSION cl_khr_fp32 : enable
-
 inline float compute_radial(float u, float v, float s1, float s2, float vrad) {
     float dx = (u - 0.5f) * 2.0f * s1;
     float dy = (v - 0.5f) * 2.0f * s2;
@@ -195,6 +193,11 @@ __kernel void DomeLensFisheyeKernel(
 }
 )CLC";
 
+// v1.0 assumes Resolve serialises renders per cl_command_queue. The cached
+// cl_kernel handle has mutable arg state (clSetKernelArg). If a future
+// Resolve version dispatches two renders on the same queue concurrently,
+// arg-set / enqueue would race. Mitigate then via clCloneKernel (OpenCL 2.1+)
+// or per-dispatch kernel creation.
 namespace {
     struct KernelCache {
         cl_program program;
