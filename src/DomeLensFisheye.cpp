@@ -20,6 +20,17 @@
 #define kSupportsMultiResolution false
 #define kSupportsMultipleClipPARs false
 
+// Parameter IDs (stable, used by Resolve to identify keyframes/automation)
+#define kParamFov          "fov"
+#define kParamViewRadius   "viewRadius"
+#define kParamPeephole     "peephole"
+#define kParamEdgeWidth    "edgeWidth"
+#define kParamEdgeSoft     "edgeSoftness"
+#define kParamEdgeRefr     "edgeRefraction"
+#define kParamEdgeDisp     "edgeDispersion"
+#define kParamSamplingMode "samplingMode"
+#define kParamSuperSample  "superSample"
+
 ////////////////////////////////////////////////////////////////////////////////
 // CPU fallback math helpers (mirror the GPU kernels exactly)
 
@@ -331,135 +342,141 @@ void DomeLensFisheyeFactory::describe(OFX::ImageEffectDescriptor& p_Desc)
     p_Desc.setPluginGrouping(kPluginGrouping);
     p_Desc.setPluginDescription(kPluginDescription);
 
-    p_Desc.addSupportedContext(eContextFilter);
-    p_Desc.addSupportedContext(eContextGeneral);
-    p_Desc.addSupportedBitDepth(eBitDepthFloat);
+    p_Desc.addSupportedContext(OFX::eContextFilter);
+    p_Desc.addSupportedContext(OFX::eContextGeneral);
+    p_Desc.addSupportedBitDepth(OFX::eBitDepthFloat);
 
     p_Desc.setSingleInstance(false);
     p_Desc.setHostFrameThreading(false);
-    p_Desc.setSupportsMultiResolution(kSupportsMultiResolution);
-    p_Desc.setSupportsTiles(kSupportsTiles);
+    p_Desc.setSupportsMultiResolution(false);
+    p_Desc.setSupportsTiles(false);
     p_Desc.setTemporalClipAccess(false);
     p_Desc.setRenderTwiceAlways(false);
-    p_Desc.setSupportsMultipleClipPARs(kSupportsMultipleClipPARs);
+    p_Desc.setSupportsMultipleClipPARs(false);
+    p_Desc.setSupportsMultipleClipDepths(false);
+    p_Desc.setRenderThreadSafety(OFX::eRenderFullySafe);
 
+    // GPU support
     p_Desc.setSupportsOpenCLRender(true);
 #ifndef __APPLE__
     p_Desc.setSupportsCudaRender(true);
     p_Desc.setSupportsCudaStream(true);
 #endif
-
+    // Metal left for v2
     p_Desc.setNoSpatialAwareness(false);
 }
 
 void DomeLensFisheyeFactory::describeInContext(OFX::ImageEffectDescriptor& p_Desc, OFX::ContextEnum /*p_Context*/)
 {
-    ClipDescriptor* srcClip = p_Desc.defineClip(kOfxImageEffectSimpleSourceClipName);
-    srcClip->addSupportedComponent(ePixelComponentRGBA);
+    // Input/output clips
+    OFX::ClipDescriptor* srcClip = p_Desc.defineClip(kOfxImageEffectSimpleSourceClipName);
+    srcClip->addSupportedComponent(OFX::ePixelComponentRGBA);
     srcClip->setTemporalClipAccess(false);
-    srcClip->setSupportsTiles(kSupportsTiles);
+    srcClip->setSupportsTiles(false);
     srcClip->setIsMask(false);
 
-    ClipDescriptor* dstClip = p_Desc.defineClip(kOfxImageEffectOutputClipName);
-    dstClip->addSupportedComponent(ePixelComponentRGBA);
-    dstClip->setSupportsTiles(kSupportsTiles);
+    OFX::ClipDescriptor* dstClip = p_Desc.defineClip(kOfxImageEffectOutputClipName);
+    dstClip->addSupportedComponent(OFX::ePixelComponentRGBA);
+    dstClip->setSupportsTiles(false);
 
-    PageParamDescriptor* page = p_Desc.definePageParam("Controls");
-
-    // 1. Projection Mode (combo)
+    // ---- Page: Lens ----
+    OFX::PageParamDescriptor* lensPage = p_Desc.definePageParam("Lens");
     {
-        ChoiceParamDescriptor* p = p_Desc.defineChoiceParam("projectionMode");
-        p->setLabels("Projection Mode", "Projection Mode", "Projection Mode");
-        p->setHint("Fisheye uses equidistant lens projection (FOV parameter). Sphere uses orthographic mirror-ball projection (Strength parameter).");
-        p->appendOption("Fisheye");
-        p->appendOption("Sphere");
-        p->setDefault(0);
-        page->addChild(*p);
-    }
-
-    // 2. FOV
-    {
-        DoubleParamDescriptor* p = p_Desc.defineDoubleParam("fov");
+        OFX::DoubleParamDescriptor* p = p_Desc.defineDoubleParam(kParamFov);
         p->setLabels("FOV", "FOV", "FOV");
-        p->setHint("Field of view in degrees. Fisheye projection only.");
+        p->setHint("Fisheye field of view in degrees.");
         p->setDefault(170.0);
         p->setRange(90.0, 179.0);
         p->setDisplayRange(90.0, 179.0);
         p->setIncrement(1.0);
-        p->setDoubleType(eDoubleTypeAngle);
-        page->addChild(*p);
+        p->setDoubleType(OFX::eDoubleTypeAngle);
+        lensPage->addChild(*p);
     }
-
-    // 3. Sphere Strength
     {
-        DoubleParamDescriptor* p = p_Desc.defineDoubleParam("sphereStrength");
-        p->setLabels("Sphere Strength", "Sphere Strength", "Sphere Strength");
-        p->setHint("Strength of orthographic sphere projection. Sphere mode only.");
-        p->setDefault(1.0);
-        p->setRange(0.0, 1.5);
-        p->setDisplayRange(0.0, 1.5);
-        p->setIncrement(0.05);
-        page->addChild(*p);
-    }
-
-    // 4. Sphere Scale
-    {
-        DoubleParamDescriptor* p = p_Desc.defineDoubleParam("sphereScale");
-        p->setLabels("Sphere Size", "Sphere Size", "Sphere Size");
-        p->setHint("Sphere radius. 1.0 = sphere fills shortest edge. Smaller = sphere occupies less of the frame, leaving FX margin.");
+        OFX::DoubleParamDescriptor* p = p_Desc.defineDoubleParam(kParamViewRadius);
+        p->setLabels("View Radius", "View Radius", "View Radius");
+        p->setHint("Sphere radius as fraction of short side. Lower = more FX headroom around the sphere.");
         p->setDefault(0.85);
         p->setRange(0.5, 1.0);
         p->setDisplayRange(0.5, 1.0);
         p->setIncrement(0.01);
-        page->addChild(*p);
+        lensPage->addChild(*p);
     }
-
-    // 5. Edge Width
     {
-        DoubleParamDescriptor* p = p_Desc.defineDoubleParam("edgeWidth");
-        p->setLabels("Edge Width", "Edge Width", "Edge Width");
-        p->setHint("Width of the radial edge band where Refraction is applied.");
-        p->setDefault(0.1);
-        p->setRange(0.0, 0.2);
-        p->setDisplayRange(0.0, 0.2);
-        p->setIncrement(0.01);
-        page->addChild(*p);
-    }
-
-    // 6. Edge Refraction
-    {
-        DoubleParamDescriptor* p = p_Desc.defineDoubleParam("edgeRefraction");
-        p->setLabels("Edge Refraction", "Edge Refraction", "Edge Refraction");
-        p->setHint("Extra inward refraction applied inside the edge band.");
+        OFX::DoubleParamDescriptor* p = p_Desc.defineDoubleParam(kParamPeephole);
+        p->setLabels("Center Compensation", "Center Compensation", "Center Compensation");
+        p->setHint("Flattens distortion at the centre of the lens.");
         p->setDefault(0.0);
         p->setRange(0.0, 1.0);
         p->setDisplayRange(0.0, 1.0);
         p->setIncrement(0.01);
-        page->addChild(*p);
+        lensPage->addChild(*p);
     }
 
-    // 7. Edge Dispersion (CA)
+    // ---- Page: Edge ----
+    OFX::PageParamDescriptor* edgePage = p_Desc.definePageParam("Edge");
     {
-        DoubleParamDescriptor* p = p_Desc.defineDoubleParam("edgeDispersion");
-        p->setLabels("Edge Dispersion", "Edge Dispersion", "Edge Dispersion");
-        p->setHint("Chromatic aberration. Red shifts outward, blue inward, scales with radius.");
-        p->setDefault(0.5);
-        p->setRange(0.0, 2.0);
-        p->setDisplayRange(0.0, 2.0);
-        p->setIncrement(0.01);
-        page->addChild(*p);
-    }
-
-    // 8. Edge Softness
-    {
-        DoubleParamDescriptor* p = p_Desc.defineDoubleParam("edgeSoftness");
-        p->setLabels("Edge Softness", "Edge Softness", "Edge Softness");
-        p->setHint("Soft alpha falloff width at the sphere boundary.");
+        OFX::DoubleParamDescriptor* p = p_Desc.defineDoubleParam(kParamEdgeWidth);
+        p->setLabels("Edge Width", "Edge Width", "Edge Width");
+        p->setHint("Width of the refraction band at the sphere edge.");
         p->setDefault(0.05);
+        p->setRange(0.0, 0.2);
+        p->setDisplayRange(0.0, 0.2);
+        p->setIncrement(0.005);
+        edgePage->addChild(*p);
+    }
+    {
+        OFX::DoubleParamDescriptor* p = p_Desc.defineDoubleParam(kParamEdgeSoft);
+        p->setLabels("Edge Softness", "Edge Softness", "Edge Softness");
+        p->setHint("Width of the alpha falloff at the sphere edge.");
+        p->setDefault(0.02);
         p->setRange(0.0, 0.5);
         p->setDisplayRange(0.0, 0.5);
         p->setIncrement(0.005);
-        page->addChild(*p);
+        edgePage->addChild(*p);
+    }
+    {
+        OFX::DoubleParamDescriptor* p = p_Desc.defineDoubleParam(kParamEdgeRefr);
+        p->setLabels("Edge Refraction", "Edge Refraction", "Edge Refraction");
+        p->setHint("Strength of radial refraction inside the edge band.");
+        p->setDefault(0.30);
+        p->setRange(0.0, 1.0);
+        p->setDisplayRange(0.0, 1.0);
+        p->setIncrement(0.01);
+        edgePage->addChild(*p);
+    }
+    {
+        OFX::DoubleParamDescriptor* p = p_Desc.defineDoubleParam(kParamEdgeDisp);
+        p->setLabels("Edge Dispersion", "Edge Dispersion", "Edge Dispersion");
+        p->setHint("Spectral chromatic aberration strength along the radial axis.");
+        p->setDefault(1.0);
+        p->setRange(0.0, 2.0);
+        p->setDisplayRange(0.0, 2.0);
+        p->setIncrement(0.01);
+        edgePage->addChild(*p);
+    }
+
+    // ---- Page: Quality ----
+    OFX::PageParamDescriptor* qualityPage = p_Desc.definePageParam("Quality");
+    {
+        OFX::ChoiceParamDescriptor* c = p_Desc.defineChoiceParam(kParamSamplingMode);
+        c->setLabels("Sampling Mode", "Sampling Mode", "Sampling Mode");
+        c->setHint("Pixel resampling kernel. Lanczos4 is sharpest, bilinear is fastest.");
+        c->appendOption("Bilinear");   // index 0
+        c->appendOption("Bicubic");    // index 1
+        c->appendOption("Lanczos4");   // index 2
+        c->setDefault(2);              // Lanczos4
+        qualityPage->addChild(*c);
+    }
+    {
+        OFX::ChoiceParamDescriptor* c = p_Desc.defineChoiceParam(kParamSuperSample);
+        c->setLabels("Supersampling", "Supersampling", "Supersampling");
+        c->setHint("Anti-aliasing via stochastic super-sampling. Use only on 8K or extreme FOV.");
+        c->appendOption("Off");        // index 0
+        c->appendOption("2x");         // index 1
+        c->appendOption("4x");         // index 2
+        c->setDefault(0);              // Off
+        qualityPage->addChild(*c);
     }
 }
 
