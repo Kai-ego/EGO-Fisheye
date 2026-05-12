@@ -11,6 +11,13 @@
 #include "ofxsLog.h"
 #include "kernels/shared_math.h"
 
+extern "C" void RunDomeLensFisheyeCudaKernel(
+    void* p_Stream, int W, int H,
+    float fov, float vrad, float peep,
+    float ew, float es, float er, float ed,
+    int samplingMode, int superSample,
+    const float* input, float* output);
+
 #define kPluginName        "Dome Lens - Fisheye"
 #define kPluginGrouping    "DomeLens"
 #define kPluginDescription "Fisheye lens distortion with edge refraction, spectral chromatic aberration, and Lanczos4 sampling."
@@ -147,8 +154,23 @@ void DomeLensFisheyeProcessor::multiThreadProcessImages(OfxRectI p_ProcWindow)
     }
 }
 
-// GPU stubs -- fall through to CPU. Replaced in Tasks 6 (CUDA) and 9 (OpenCL).
-void DomeLensFisheyeProcessor::processImagesCUDA()   { multiThreadProcessImages(_renderWindow); }
+void DomeLensFisheyeProcessor::processImagesCUDA()
+{
+    OfxRectI bounds = _srcImg->getBounds();
+    const int W = bounds.x2 - bounds.x1;
+    const int H = bounds.y2 - bounds.y1;
+
+    const float* in  = static_cast<const float*>(_srcImg->getPixelData());
+    float*       out = static_cast<float*>(_dstImg->getPixelData());
+
+    RunDomeLensFisheyeCudaKernel(
+        _pCudaStream, W, H,
+        _fov, _vrad, _peep, _ew, _es, _er, _ed,
+        _samplingMode, _superSample,
+        in, out);
+}
+
+// OpenCL still falls through to CPU pending Task 9.
 void DomeLensFisheyeProcessor::processImagesOpenCL() { multiThreadProcessImages(_renderWindow); }
 
 ////////////////////////////////////////////////////////////////////////////////
