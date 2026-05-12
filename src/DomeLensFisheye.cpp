@@ -18,6 +18,13 @@ extern "C" void RunDomeLensFisheyeCudaKernel(
     int samplingMode, int superSample,
     const float* input, float* output);
 
+extern "C" void RunDomeLensFisheyeOpenCLKernel(
+    void* p_CmdQ, int W, int H,
+    float fov, float vrad, float peep,
+    float ew, float es, float er, float ed,
+    int samplingMode, int superSample,
+    const float* input, float* output);
+
 #define kPluginName        "Dome Lens - Fisheye"
 #define kPluginGrouping    "DomeLens"
 #define kPluginDescription "Fisheye lens distortion with edge refraction, spectral chromatic aberration, and Lanczos4 sampling."
@@ -170,8 +177,21 @@ void DomeLensFisheyeProcessor::processImagesCUDA()
         in, out);
 }
 
-// OpenCL still falls through to CPU pending Task 9.
-void DomeLensFisheyeProcessor::processImagesOpenCL() { multiThreadProcessImages(_renderWindow); }
+void DomeLensFisheyeProcessor::processImagesOpenCL()
+{
+    OfxRectI bounds = _srcImg->getBounds();
+    const int W = bounds.x2 - bounds.x1;
+    const int H = bounds.y2 - bounds.y1;
+
+    const float* in  = static_cast<const float*>(_srcImg->getPixelData());
+    float*       out = static_cast<float*>(_dstImg->getPixelData());
+
+    RunDomeLensFisheyeOpenCLKernel(
+        _pOpenCLCmdQ, W, H,
+        _fov, _vrad, _peep, _ew, _es, _er, _ed,
+        _samplingMode, _superSample,
+        in, out);
+}
 
 ////////////////////////////////////////////////////////////////////////////////
 

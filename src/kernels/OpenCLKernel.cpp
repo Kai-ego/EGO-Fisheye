@@ -1,265 +1,275 @@
-#ifdef _WIN64
-#include <Windows.h>
-#else
-#include <pthread.h>
-#endif
-#include <map>
-#include <stdio.h>
-
-#ifdef __APPLE__
-#include <OpenCL/cl.h>
-#else
 #include <CL/cl.h>
-#endif
+#include <map>
+#include <mutex>
+#include <string>
 
-// DomeLensFisheye - OpenCL kernel
-// Same math as the CUDA version.
-const char *KernelSource = "\n" \
-"float projectionMap(int mode, float i, float fov, float sphereStrength)              \n" \
-"{                                                                                    \n" \
-"    if (mode == 0) {                                                                 \n" \
-"        float alpha = fov * (3.14159265358979323846f / 360.0f);                      \n" \
-"        float A = alpha * alpha;                                                     \n" \
-"        float B = i * i * A;                                                         \n" \
-"        float NB = 945.0f - 105.0f * B + B * B;                                      \n" \
-"        float DA = 945.0f - 420.0f * A + 15.0f * A * A;                              \n" \
-"        float NA = 945.0f - 105.0f * A + A * A;                                      \n" \
-"        float DB = 945.0f - 420.0f * B + 15.0f * B * B;                              \n" \
-"        return i * NB * DA / (NA * DB);                                              \n" \
-"    } else {                                                                         \n" \
-"        float taylor = 0.5708f * i - 0.6460f * i*i*i + 0.0797f * i*i*i*i*i;          \n" \
-"        float r = i + sphereStrength * taylor;                                       \n" \
-"        return r > 1.0f ? 1.0f : r;                                                  \n" \
-"    }                                                                                \n" \
-"}                                                                                    \n" \
-"                                                                                     \n" \
-"float sample_bilinear_channel(__global const float* img, int W, int H,               \n" \
-"                              float u, float v, int c)                               \n" \
-"{                                                                                    \n" \
-"    float fx = u * (float)W - 0.5f;                                                  \n" \
-"    float fy = v * (float)H - 0.5f;                                                  \n" \
-"    int x0 = (int)floor(fx);                                                         \n" \
-"    int y0 = (int)floor(fy);                                                         \n" \
-"    int x1 = x0 + 1;                                                                 \n" \
-"    int y1 = y0 + 1;                                                                 \n" \
-"    if (x0 < 0 || x1 >= W || y0 < 0 || y1 >= H) return 0.0f;                         \n" \
-"    float tx = fx - (float)x0;                                                       \n" \
-"    float ty = fy - (float)y0;                                                       \n" \
-"    int i00 = (y0 * W + x0) * 4 + c;                                                 \n" \
-"    int i10 = (y0 * W + x1) * 4 + c;                                                 \n" \
-"    int i01 = (y1 * W + x0) * 4 + c;                                                 \n" \
-"    int i11 = (y1 * W + x1) * 4 + c;                                                 \n" \
-"    return img[i00] * (1.0f - tx) * (1.0f - ty)                                      \n" \
-"         + img[i10] * tx * (1.0f - ty)                                               \n" \
-"         + img[i01] * (1.0f - tx) * ty                                               \n" \
-"         + img[i11] * tx * ty;                                                       \n" \
-"}                                                                                    \n" \
-"                                                                                     \n" \
-"__kernel void DomeLensKernel(                                                        \n" \
-"   int p_Width,                                                                      \n" \
-"   int p_Height,                                                                     \n" \
-"   int p_ProjectionMode,                                                             \n" \
-"   float p_FOV,                                                                      \n" \
-"   float p_SphereStrength,                                                           \n" \
-"   float p_SphereScale,                                                              \n" \
-"   float p_EdgeWidth,                                                                \n" \
-"   float p_EdgeRefraction,                                                           \n" \
-"   float p_EdgeDispersion,                                                           \n" \
-"   float p_EdgeSoftness,                                                             \n" \
-"   __global const float* p_Input,                                                    \n" \
-"   __global float* p_Output)                                                         \n" \
-"{                                                                                    \n" \
-"    int x = get_global_id(0);                                                        \n" \
-"    int y = get_global_id(1);                                                        \n" \
-"    if (x >= p_Width || y >= p_Height) return;                                       \n" \
-"                                                                                     \n" \
-"    int outIdx = (y * p_Width + x) * 4;                                              \n" \
-"                                                                                     \n" \
-"    float Wf = (float)p_Width;                                                       \n" \
-"    float Hf = (float)p_Height;                                                      \n" \
-"    float s1 = (Wf > Hf) ? (Wf / Hf) : 1.0f;                                         \n" \
-"    float s2 = (Hf > Wf) ? (Hf / Wf) : 1.0f;                                         \n" \
-"                                                                                     \n" \
-"    float u = ((float)x + 0.5f) / Wf;                                                \n" \
-"    float v = ((float)y + 0.5f) / Hf;                                                \n" \
-"    float cu = (u - 0.5f) * 2.0f * s1;                                               \n" \
-"    float cv = (v - 0.5f) * 2.0f * s2;                                               \n" \
-"                                                                                     \n" \
-"    float i_norm = sqrt(cu * cu + cv * cv);                                          \n" \
-"    float i_sphere = i_norm / fmax(p_SphereScale, 0.0001f);                          \n" \
-"                                                                                     \n" \
-"    if (i_sphere > 1.0f) {                                                           \n" \
-"        p_Output[outIdx + 0] = 0.0f;                                                 \n" \
-"        p_Output[outIdx + 1] = 0.0f;                                                 \n" \
-"        p_Output[outIdx + 2] = 0.0f;                                                 \n" \
-"        p_Output[outIdx + 3] = 0.0f;                                                 \n" \
-"        return;                                                                      \n" \
-"    }                                                                                \n" \
-"                                                                                     \n" \
-"    float theta = atan2(cv, cu);                                                     \n" \
-"                                                                                     \n" \
-"    float ew = fmax(p_EdgeWidth, 0.0001f);                                           \n" \
-"    float band_t = fmax(0.0f, fmin(1.0f, (i_sphere + p_EdgeWidth - 1.0f) / ew));     \n" \
-"    float i_eff = i_sphere - band_t * p_EdgeRefraction * 0.05f;                      \n" \
-"                                                                                     \n" \
-"    float r_src = projectionMap(p_ProjectionMode, i_eff, p_FOV, p_SphereStrength);   \n" \
-"                                                                                     \n" \
-"    float ca_scale = p_EdgeDispersion * 0.01f * i_sphere;                            \n" \
-"    float r_R = r_src * (1.0f + ca_scale);                                           \n" \
-"    float r_G = r_src;                                                               \n" \
-"    float r_B = r_src * (1.0f - ca_scale);                                           \n" \
-"                                                                                     \n" \
-"    float ct = cos(theta);                                                           \n" \
-"    float st = sin(theta);                                                           \n" \
-"                                                                                     \n" \
-"    float uR = 0.5f + r_R * ct * 0.495f / s1;                                        \n" \
-"    float vR = 0.5f + r_R * st * 0.495f / s2;                                        \n" \
-"    float uG = 0.5f + r_G * ct * 0.495f / s1;                                        \n" \
-"    float vG = 0.5f + r_G * st * 0.495f / s2;                                        \n" \
-"    float uB = 0.5f + r_B * ct * 0.495f / s1;                                        \n" \
-"    float vB = 0.5f + r_B * st * 0.495f / s2;                                        \n" \
-"                                                                                     \n" \
-"    float R = sample_bilinear_channel(p_Input, p_Width, p_Height, uR, vR, 0);        \n" \
-"    float G = sample_bilinear_channel(p_Input, p_Width, p_Height, uG, vG, 1);        \n" \
-"    float B = sample_bilinear_channel(p_Input, p_Width, p_Height, uB, vB, 2);        \n" \
-"                                                                                     \n" \
-"    float es = fmax(p_EdgeSoftness, 0.0001f);                                        \n" \
-"    float alpha = fmax(0.0f, fmin(1.0f, (1.0f - i_sphere) / es));                    \n" \
-"                                                                                     \n" \
-"    p_Output[outIdx + 0] = R * alpha;                                                \n" \
-"    p_Output[outIdx + 1] = G * alpha;                                                \n" \
-"    p_Output[outIdx + 2] = B * alpha;                                                \n" \
-"    p_Output[outIdx + 3] = alpha;                                                    \n" \
-"}                                                                                    \n" \
-"\n";
+const char* kDomeLensFisheyeOpenCLSource = R"CLC(
+#pragma OPENCL EXTENSION cl_khr_fp32 : enable
 
-void CheckError(cl_int p_Error, const char* p_Msg)
-{
-    if (p_Error != CL_SUCCESS)
-    {
-        fprintf(stderr, "%s [%d]\n", p_Msg, p_Error);
-    }
+inline float compute_radial(float u, float v, float s1, float s2, float vrad) {
+    float dx = (u - 0.5f) * 2.0f * s1;
+    float dy = (v - 0.5f) * 2.0f * s2;
+    float r = sqrt(dx*dx + dy*dy);
+    return r / max(vrad, 0.001f);
 }
 
-class Locker
+inline float compute_theta(float u, float v) {
+    return atan2(v - 0.5f, u - 0.5f);
+}
+
+inline float fisheye_project(float radial, float fov, float peephole) {
+    if (radial <= 0.0f) return 0.0f;
+    float p = max(peephole, 0.0f);
+    float exponent = 1.0f + (fov*fov/8100.0f - 1.0f) * pow(radial, p * 8.0f);
+    return pow(radial, exponent);
+}
+
+inline float compute_band_gate(float radial, float ew) {
+    float w = max(ew, 0.001f);
+    float t = (radial + w - 1.0f) / w;
+    return clamp(t, 0.0f, 1.0f);
+}
+
+inline float soft_alpha(float radial, float es) {
+    float s = max(es, 0.001f);
+    return clamp((1.0f - radial) / s, 0.0f, 1.0f);
+}
+
+inline float sample_bilinear(__global const float* img, int W, int H, float fx, float fy, int c) {
+    fx -= 0.5f; fy -= 0.5f;
+    int x0 = (int)floor(fx); int x1 = x0 + 1;
+    int y0 = (int)floor(fy); int y1 = y0 + 1;
+    if (x0 < 0 || x1 >= W || y0 < 0 || y1 >= H) return 0.0f;
+    float tx = fx - (float)x0;
+    float ty = fy - (float)y0;
+    int i00 = (y0*W + x0)*4 + c;
+    int i10 = (y0*W + x1)*4 + c;
+    int i01 = (y1*W + x0)*4 + c;
+    int i11 = (y1*W + x1)*4 + c;
+    return img[i00]*(1.f-tx)*(1.f-ty) + img[i10]*tx*(1.f-ty)
+         + img[i01]*(1.f-tx)*ty       + img[i11]*tx*ty;
+}
+
+inline float mitchell_weight(float x) {
+    x = fabs(x);
+    float B = 1.0f/3.0f;
+    float C = 1.0f/3.0f;
+    float x2 = x*x, x3 = x2*x;
+    if (x < 1.0f)
+        return ((12.0f - 9.0f*B - 6.0f*C)*x3
+              + (-18.0f + 12.0f*B + 6.0f*C)*x2
+              + (6.0f - 2.0f*B)) / 6.0f;
+    if (x < 2.0f)
+        return ((-B - 6.0f*C)*x3
+              + (6.0f*B + 30.0f*C)*x2
+              + (-12.0f*B - 48.0f*C)*x
+              + (8.0f*B + 24.0f*C)) / 6.0f;
+    return 0.0f;
+}
+
+inline float sample_bicubic(__global const float* img, int W, int H, float fx, float fy, int c) {
+    fx -= 0.5f; fy -= 0.5f;
+    int ix = (int)floor(fx);
+    int iy = (int)floor(fy);
+    float dx = fx - (float)ix;
+    float dy = fy - (float)iy;
+    float sum = 0.0f;
+    float wsum = 0.0f;
+    for (int j = -1; j <= 2; ++j) {
+        int yy = iy + j;
+        if (yy < 0 || yy >= H) continue;
+        float wy = mitchell_weight((float)j - dy);
+        for (int i = -1; i <= 2; ++i) {
+            int xx = ix + i;
+            if (xx < 0 || xx >= W) continue;
+            float wx = mitchell_weight((float)i - dx);
+            float w = wx * wy;
+            sum  += img[(yy*W + xx)*4 + c] * w;
+            wsum += w;
+        }
+    }
+    return (wsum > 1e-6f) ? sum / wsum : 0.0f;
+}
+
+inline float lanczos4_weight(float x) {
+    x = fabs(x);
+    if (x >= 4.0f) return 0.0f;
+    if (x < 1e-6f) return 1.0f;
+    float PI = 3.14159265358979323846f;
+    float a = PI * x;
+    float b = a * 0.25f;
+    return (sin(a) / a) * (sin(b) / b);
+}
+
+inline float sample_lanczos4(__global const float* img, int W, int H, float fx, float fy, int c) {
+    fx -= 0.5f; fy -= 0.5f;
+    int ix = (int)floor(fx);
+    int iy = (int)floor(fy);
+    float dx = fx - (float)ix;
+    float dy = fy - (float)iy;
+    float sum = 0.0f;
+    float wsum = 0.0f;
+    for (int j = -3; j <= 4; ++j) {
+        int yy = iy + j;
+        if (yy < 0 || yy >= H) continue;
+        float wy = lanczos4_weight((float)j - dy);
+        for (int i = -3; i <= 4; ++i) {
+            int xx = ix + i;
+            if (xx < 0 || xx >= W) continue;
+            float wx = lanczos4_weight((float)i - dx);
+            float w = wx * wy;
+            sum  += img[(yy*W + xx)*4 + c] * w;
+            wsum += w;
+        }
+    }
+    return (wsum > 1e-6f) ? sum / wsum : 0.0f;
+}
+
+inline float sample_channel(__global const float* img, int W, int H,
+                            float fx, float fy, int c, int mode) {
+    if (mode == 0) return sample_bilinear(img, W, H, fx, fy, c);
+    if (mode == 1) return sample_bicubic (img, W, H, fx, fy, c);
+    return sample_lanczos4(img, W, H, fx, fy, c);
+}
+
+__kernel void DomeLensFisheyeKernel(
+    int W, int H,
+    float fov, float vrad, float peep,
+    float ew, float es, float er, float ed,
+    int samplingMode, int superSample,
+    __global const float* input, __global float* output)
 {
-public:
-    Locker()
-    {
-#ifdef _WIN64
-        InitializeCriticalSection(&mutex);
-#else
-        pthread_mutex_init(&mutex, NULL);
-#endif
+    int x = get_global_id(0);
+    int y = get_global_id(1);
+    if (x >= W || y >= H) return;
+
+    float s1 = max((float)W / (float)H, 1.0f);
+    float s2 = max((float)H / (float)W, 1.0f);
+
+    int jitterN = (superSample == 0) ? 1 : (superSample == 1 ? 2 : 4);
+    float jStep = 1.0f / (float)jitterN;
+    float jHalf = jStep * 0.5f;
+
+    float R = 0.f, G = 0.f, B = 0.f, A = 0.f;
+    int samples = 0;
+
+    for (int jy = 0; jy < jitterN; ++jy) {
+        float subY = (float)y + jHalf + (float)jy * jStep;
+        float v = subY / (float)H;
+        for (int jx = 0; jx < jitterN; ++jx) {
+            float subX = (float)x + jHalf + (float)jx * jStep;
+            float u = subX / (float)W;
+
+            float radial = compute_radial(u, v, s1, s2, vrad);
+            float theta  = compute_theta(u, v);
+
+            float projR = fisheye_project(radial, fov, peep);
+            float bandT = compute_band_gate(radial, ew);
+            float refrR = projR + bandT * er * 0.05f;
+            float rOff = -bandT * ed * 0.01f;
+            float bOff = +bandT * ed * 0.01f;
+
+            float fxR = 0.5f + (refrR + rOff) * 0.495f * cos(theta) / (2.f * s1);
+            float fyR = 0.5f + (refrR + rOff) * 0.495f * sin(theta) / (2.f * s2);
+            float fxG = 0.5f + refrR          * 0.495f * cos(theta) / (2.f * s1);
+            float fyG = 0.5f + refrR          * 0.495f * sin(theta) / (2.f * s2);
+            float fxB = 0.5f + (refrR + bOff) * 0.495f * cos(theta) / (2.f * s1);
+            float fyB = 0.5f + (refrR + bOff) * 0.495f * sin(theta) / (2.f * s2);
+
+            R += sample_channel(input, W, H, fxR * (float)W, fyR * (float)H, 0, samplingMode);
+            G += sample_channel(input, W, H, fxG * (float)W, fyG * (float)H, 1, samplingMode);
+            B += sample_channel(input, W, H, fxB * (float)W, fyB * (float)H, 2, samplingMode);
+            A += soft_alpha(radial, es);
+            ++samples;
+        }
     }
 
-    ~Locker()
-    {
-#ifdef _WIN64
-        DeleteCriticalSection(&mutex);
-#else
-        pthread_mutex_destroy(&mutex);
-#endif
-    }
+    float inv = 1.0f / (float)samples;
+    R *= inv; G *= inv; B *= inv; A *= inv;
 
-    void Lock()
-    {
-#ifdef _WIN64
-        EnterCriticalSection(&mutex);
-#else
-        pthread_mutex_lock(&mutex);
-#endif
-    }
+    int outIdx = (y * W + x) * 4;
+    output[outIdx + 0] = R * A;
+    output[outIdx + 1] = G * A;
+    output[outIdx + 2] = B * A;
+    output[outIdx + 3] = A;
+}
+)CLC";
 
-    void Unlock()
-    {
-#ifdef _WIN64
-        LeaveCriticalSection(&mutex);
-#else
-        pthread_mutex_unlock(&mutex);
-#endif
-    }
+namespace {
+    struct KernelCache {
+        cl_program program;
+        cl_kernel  kernel;
+    };
+    std::map<cl_command_queue, KernelCache> g_cache;
+    std::mutex g_cacheMutex;
+}
 
-private:
-#ifdef _WIN64
-    CRITICAL_SECTION mutex;
-#else
-    pthread_mutex_t mutex;
-#endif
-};
+static bool checkErr(cl_int err, const char* op) {
+    if (err == CL_SUCCESS) return true;
+    (void)op;  // could log via ofxsLog in v1.1
+    return false;
+}
 
-void RunOpenCLKernel(void* p_CmdQ, int p_Width, int p_Height,
-                     int p_ProjectionMode, float p_FOV, float p_SphereStrength,
-                     float p_SphereScale, float p_EdgeWidth, float p_EdgeRefraction,
-                     float p_EdgeDispersion, float p_EdgeSoftness,
-                     const float* p_Input, float* p_Output)
+extern "C" void RunDomeLensFisheyeOpenCLKernel(
+    void* p_CmdQ, int W, int H,
+    float fov, float vrad, float peep,
+    float ew, float es, float er, float ed,
+    int samplingMode, int superSample,
+    const float* input, float* output)
 {
-    cl_int error;
     cl_command_queue cmdQ = static_cast<cl_command_queue>(p_CmdQ);
 
-    static std::map<cl_command_queue, cl_device_id> deviceIdMap;
-    static std::map<cl_command_queue, cl_kernel> kernelMap;
-    static Locker locker;
-
-    locker.Lock();
-
-    cl_device_id deviceId = NULL;
-    if (deviceIdMap.find(cmdQ) == deviceIdMap.end())
+    cl_kernel kernel = nullptr;
     {
-        error = clGetCommandQueueInfo(cmdQ, CL_QUEUE_DEVICE, sizeof(cl_device_id), &deviceId, NULL);
-        CheckError(error, "Unable to get the device");
-        deviceIdMap[cmdQ] = deviceId;
-    }
-    else
-    {
-        deviceId = deviceIdMap[cmdQ];
-    }
+        std::lock_guard<std::mutex> lock(g_cacheMutex);
+        auto it = g_cache.find(cmdQ);
+        if (it != g_cache.end()) {
+            kernel = it->second.kernel;
+        } else {
+            cl_context ctx = nullptr;
+            clGetCommandQueueInfo(cmdQ, CL_QUEUE_CONTEXT, sizeof(ctx), &ctx, nullptr);
+            cl_device_id dev = nullptr;
+            clGetCommandQueueInfo(cmdQ, CL_QUEUE_DEVICE, sizeof(dev), &dev, nullptr);
 
-    cl_kernel kernel = NULL;
-    if (kernelMap.find(cmdQ) == kernelMap.end())
-    {
-        cl_context clContext = NULL;
-        error = clGetCommandQueueInfo(cmdQ, CL_QUEUE_CONTEXT, sizeof(cl_context), &clContext, NULL);
-        CheckError(error, "Unable to get the context");
-
-        cl_program program = clCreateProgramWithSource(clContext, 1, (const char **)&KernelSource, NULL, &error);
-        CheckError(error, "Unable to create program");
-
-        error = clBuildProgram(program, 0, NULL, NULL, NULL, NULL);
-        CheckError(error, "Unable to build program");
-
-        kernel = clCreateKernel(program, "DomeLensKernel", &error);
-        CheckError(error, "Unable to create kernel");
-
-        kernelMap[cmdQ] = kernel;
-    }
-    else
-    {
-        kernel = kernelMap[cmdQ];
+            cl_int err = 0;
+            const char* src = kDomeLensFisheyeOpenCLSource;
+            cl_program prog = clCreateProgramWithSource(ctx, 1, &src, nullptr, &err);
+            if (!checkErr(err, "clCreateProgramWithSource")) return;
+            err = clBuildProgram(prog, 1, &dev, "-cl-fast-relaxed-math -cl-mad-enable", nullptr, nullptr);
+            if (!checkErr(err, "clBuildProgram")) {
+                return;
+            }
+            cl_kernel k = clCreateKernel(prog, "DomeLensFisheyeKernel", &err);
+            if (!checkErr(err, "clCreateKernel")) return;
+            g_cache[cmdQ] = { prog, k };
+            kernel = k;
+        }
     }
 
-    locker.Unlock();
+    cl_mem inBuf  = (cl_mem)input;
+    cl_mem outBuf = (cl_mem)output;
 
-    int count = 0;
-    error  = clSetKernelArg(kernel, count++, sizeof(int),   &p_Width);
-    error |= clSetKernelArg(kernel, count++, sizeof(int),   &p_Height);
-    error |= clSetKernelArg(kernel, count++, sizeof(int),   &p_ProjectionMode);
-    error |= clSetKernelArg(kernel, count++, sizeof(float), &p_FOV);
-    error |= clSetKernelArg(kernel, count++, sizeof(float), &p_SphereStrength);
-    error |= clSetKernelArg(kernel, count++, sizeof(float), &p_SphereScale);
-    error |= clSetKernelArg(kernel, count++, sizeof(float), &p_EdgeWidth);
-    error |= clSetKernelArg(kernel, count++, sizeof(float), &p_EdgeRefraction);
-    error |= clSetKernelArg(kernel, count++, sizeof(float), &p_EdgeDispersion);
-    error |= clSetKernelArg(kernel, count++, sizeof(float), &p_EdgeSoftness);
-    error |= clSetKernelArg(kernel, count++, sizeof(cl_mem), &p_Input);
-    error |= clSetKernelArg(kernel, count++, sizeof(cl_mem), &p_Output);
-    CheckError(error, "Unable to set kernel arguments");
+    cl_int err = 0;
+    int argIdx = 0;
+    err |= clSetKernelArg(kernel, argIdx++, sizeof(int),   &W);
+    err |= clSetKernelArg(kernel, argIdx++, sizeof(int),   &H);
+    err |= clSetKernelArg(kernel, argIdx++, sizeof(float), &fov);
+    err |= clSetKernelArg(kernel, argIdx++, sizeof(float), &vrad);
+    err |= clSetKernelArg(kernel, argIdx++, sizeof(float), &peep);
+    err |= clSetKernelArg(kernel, argIdx++, sizeof(float), &ew);
+    err |= clSetKernelArg(kernel, argIdx++, sizeof(float), &es);
+    err |= clSetKernelArg(kernel, argIdx++, sizeof(float), &er);
+    err |= clSetKernelArg(kernel, argIdx++, sizeof(float), &ed);
+    err |= clSetKernelArg(kernel, argIdx++, sizeof(int),   &samplingMode);
+    err |= clSetKernelArg(kernel, argIdx++, sizeof(int),   &superSample);
+    err |= clSetKernelArg(kernel, argIdx++, sizeof(cl_mem), &inBuf);
+    err |= clSetKernelArg(kernel, argIdx++, sizeof(cl_mem), &outBuf);
+    if (!checkErr(err, "clSetKernelArg")) return;
 
-    size_t localWorkSize[2], globalWorkSize[2];
-    clGetKernelWorkGroupInfo(kernel, deviceId, CL_KERNEL_WORK_GROUP_SIZE, sizeof(size_t), localWorkSize, NULL);
-    localWorkSize[1] = 1;
-    globalWorkSize[0] = ((p_Width + localWorkSize[0] - 1) / localWorkSize[0]) * localWorkSize[0];
-    globalWorkSize[1] = p_Height;
-
-    clEnqueueNDRangeKernel(cmdQ, kernel, 2, NULL, globalWorkSize, localWorkSize, 0, NULL, NULL);
+    size_t local[2]  = { 16, 16 };
+    size_t global[2] = {
+        ((size_t)W + local[0] - 1) / local[0] * local[0],
+        ((size_t)H + local[1] - 1) / local[1] * local[1]
+    };
+    clEnqueueNDRangeKernel(cmdQ, kernel, 2, nullptr, global, local, 0, nullptr, nullptr);
 }
