@@ -1,0 +1,25 @@
+# Build output
+x64/
+projects/x64/
+*.ofx.bundle/
+**/*.bundle/
+.vs/
+*.user
+*.suo
+*.cache
+*.tlog
+*.obj
+*.pdb
+*.ilk
+*.exp
+*.iobj
+*.ipdb
+*.log
+
+# Temp research files
+_research_tmp/
+
+# OS / editor
+.DS_Store
+Thumbs.db
+*.swp
