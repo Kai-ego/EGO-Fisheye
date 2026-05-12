@@ -1,0 +1,139 @@
+#ifndef DOMELENS_SHARED_MATH_H
+#define DOMELENS_SHARED_MATH_H
+
+#include <math.h>
+
+#ifdef __CUDACC__
+  #define DLF_DEV_HOST __device__ __host__ inline
+#else
+  #define DLF_DEV_HOST static inline
+#endif
+
+DLF_DEV_HOST float compute_radial(float u, float v, float s1, float s2, float viewRadius) {
+    float dx = (u - 0.5f) * 2.0f * s1;
+    float dy = (v - 0.5f) * 2.0f * s2;
+    float r = sqrtf(dx*dx + dy*dy);
+    return r / fmaxf(viewRadius, 0.001f);
+}
+
+DLF_DEV_HOST float compute_theta(float u, float v) {
+    return atan2f(v - 0.5f, u - 0.5f);
+}
+
+DLF_DEV_HOST float fisheye_project(float radial, float fov, float peephole) {
+    if (radial <= 0.0f) return 0.0f;
+    float exponent = 1.0f + (fov*fov/8100.0f - 1.0f) * powf(radial, peephole * 8.0f);
+    return powf(radial, exponent);
+}
+
+DLF_DEV_HOST float compute_band_gate(float radial, float edgeWidth) {
+    float w = fmaxf(edgeWidth, 0.001f);
+    float t = (radial + w - 1.0f) / w;
+    if (t < 0.0f) return 0.0f;
+    if (t > 1.0f) return 1.0f;
+    return t;
+}
+
+DLF_DEV_HOST float soft_alpha(float radial, float softness) {
+    float s = fmaxf(softness, 0.001f);
+    float a = (1.0f - radial) / s;
+    if (a < 0.0f) return 0.0f;
+    if (a > 1.0f) return 1.0f;
+    return a;
+}
+
+DLF_DEV_HOST float sample_bilinear(const float* img, int W, int H, float fx, float fy, int c) {
+    fx -= 0.5f; fy -= 0.5f;
+    int x0 = (int)floorf(fx); int x1 = x0 + 1;
+    int y0 = (int)floorf(fy); int y1 = y0 + 1;
+    if (x0 < 0 || x1 >= W || y0 < 0 || y1 >= H) return 0.0f;
+    float tx = fx - (float)x0;
+    float ty = fy - (float)y0;
+    int i00 = (y0*W + x0)*4 + c;
+    int i10 = (y0*W + x1)*4 + c;
+    int i01 = (y1*W + x0)*4 + c;
+    int i11 = (y1*W + x1)*4 + c;
+    return img[i00]*(1.f-tx)*(1.f-ty) + img[i10]*tx*(1.f-ty)
+         + img[i01]*(1.f-tx)*ty       + img[i11]*tx*ty;
+}
+
+DLF_DEV_HOST float mitchell_weight(float x) {
+    x = fabsf(x);
+    const float B = 1.0f/3.0f;
+    const float C = 1.0f/3.0f;
+    float x2 = x*x, x3 = x2*x;
+    if (x < 1.0f)
+        return ((12.0f - 9.0f*B - 6.0f*C)*x3
+              + (-18.0f + 12.0f*B + 6.0f*C)*x2
+              + (6.0f - 2.0f*B)) / 6.0f;
+    if (x < 2.0f)
+        return ((-B - 6.0f*C)*x3
+              + (6.0f*B + 30.0f*C)*x2
+              + (-12.0f*B - 48.0f*C)*x
+              + (8.0f*B + 24.0f*C)) / 6.0f;
+    return 0.0f;
+}
+
+DLF_DEV_HOST float sample_bicubic(const float* img, int W, int H, float fx, float fy, int c) {
+    fx -= 0.5f; fy -= 0.5f;
+    int ix = (int)floorf(fx);
+    int iy = (int)floorf(fy);
+    float dx = fx - (float)ix;
+    float dy = fy - (float)iy;
+    float sum = 0.0f;
+    for (int j = -1; j <= 2; ++j) {
+        int yy = iy + j;
+        if (yy < 0 || yy >= H) continue;
+        float wy = mitchell_weight((float)j - dy);
+        for (int i = -1; i <= 2; ++i) {
+            int xx = ix + i;
+            if (xx < 0 || xx >= W) continue;
+            float wx = mitchell_weight((float)i - dx);
+            sum += img[(yy*W + xx)*4 + c] * wx * wy;
+        }
+    }
+    return sum;
+}
+
+DLF_DEV_HOST float lanczos4_weight(float x) {
+    x = fabsf(x);
+    if (x >= 4.0f) return 0.0f;
+    if (x < 1e-6f) return 1.0f;
+    const float PI = 3.14159265358979323846f;
+    float a = PI * x;
+    float b = a * 0.25f;
+    return (sinf(a) / a) * (sinf(b) / b);
+}
+
+DLF_DEV_HOST float sample_lanczos4(const float* img, int W, int H, float fx, float fy, int c) {
+    fx -= 0.5f; fy -= 0.5f;
+    int ix = (int)floorf(fx);
+    int iy = (int)floorf(fy);
+    float dx = fx - (float)ix;
+    float dy = fy - (float)iy;
+    float sum = 0.0f;
+    float wsum = 0.0f;
+    for (int j = -3; j <= 4; ++j) {
+        int yy = iy + j;
+        if (yy < 0 || yy >= H) continue;
+        float wy = lanczos4_weight((float)j - dy);
+        for (int i = -3; i <= 4; ++i) {
+            int xx = ix + i;
+            if (xx < 0 || xx >= W) continue;
+            float wx = lanczos4_weight((float)i - dx);
+            float w = wx * wy;
+            sum  += img[(yy*W + xx)*4 + c] * w;
+            wsum += w;
+        }
+    }
+    return (wsum > 1e-6f) ? sum / wsum : 0.0f;
+}
+
+DLF_DEV_HOST float sample_channel(const float* img, int W, int H,
+                                  float fx, float fy, int c, int mode) {
+    if (mode == 0) return sample_bilinear(img, W, H, fx, fy, c);
+    if (mode == 1) return sample_bicubic (img, W, H, fx, fy, c);
+    return sample_lanczos4(img, W, H, fx, fy, c);
+}
+
+#endif // DOMELENS_SHARED_MATH_H
