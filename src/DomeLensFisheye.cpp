@@ -2,12 +2,14 @@
 
 #include <stdio.h>
 #include <cmath>
+#include <memory>
 
 #include "ofxsImageEffect.h"
 #include "ofxsInteract.h"
 #include "ofxsMultiThread.h"
 #include "ofxsProcessing.h"
 #include "ofxsLog.h"
+#include "kernels/shared_math.h"
 
 #define kPluginName        "Dome Lens - Fisheye"
 #define kPluginGrouping    "DomeLens"
@@ -21,310 +23,212 @@
 #define kSupportsMultipleClipPARs false
 
 // Parameter IDs (stable, used by Resolve to identify keyframes/automation)
-#define kParamFov          "fov"
-#define kParamViewRadius   "viewRadius"
-#define kParamPeephole     "peephole"
-#define kParamEdgeWidth    "edgeWidth"
-#define kParamEdgeSoft     "edgeSoftness"
-#define kParamEdgeRefr     "edgeRefraction"
-#define kParamEdgeDisp     "edgeDispersion"
-#define kParamSamplingMode "samplingMode"
-#define kParamSuperSample  "superSample"
-
-////////////////////////////////////////////////////////////////////////////////
-// CPU fallback math helpers (mirror the GPU kernels exactly)
-
-static inline float cpuProjection(int mode, float i, float fov, float sphereStrength)
-{
-    if (mode == 0) {
-        const float alpha = fov * (3.14159265358979323846f / 360.0f);
-        const float A = alpha * alpha;
-        const float B = i * i * A;
-        const float NB = 945.0f - 105.0f * B + B * B;
-        const float DA = 945.0f - 420.0f * A + 15.0f * A * A;
-        const float NA = 945.0f - 105.0f * A + A * A;
-        const float DB = 945.0f - 420.0f * B + 15.0f * B * B;
-        return i * NB * DA / (NA * DB);
-    } else {
-        const float taylor = 0.5708f * i - 0.6460f * i*i*i + 0.0797f * i*i*i*i*i;
-        const float r = i + sphereStrength * taylor;
-        return r > 1.0f ? 1.0f : r;
-    }
-}
+#define kParamFov            "fov"
+#define kParamViewRadius     "viewRadius"
+#define kParamPeephole       "peephole"
+#define kParamEdgeWidth      "edgeWidth"
+#define kParamEdgeSoftness   "edgeSoftness"
+#define kParamEdgeRefraction "edgeRefraction"
+#define kParamEdgeDispersion "edgeDispersion"
+#define kParamSamplingMode   "samplingMode"
+#define kParamSuperSample    "superSample"
 
 ////////////////////////////////////////////////////////////////////////////////
 
-class DomeLensProcessor : public OFX::ImageProcessor
+class DomeLensFisheyeProcessor : public OFX::ImageProcessor
 {
 public:
-    explicit DomeLensProcessor(OFX::ImageEffect& p_Instance);
+    explicit DomeLensFisheyeProcessor(OFX::ImageEffect& p_Instance);
 
-    virtual void processImagesCUDA();
-    virtual void processImagesOpenCL();
-    virtual void multiThreadProcessImages(OfxRectI p_ProcWindow);
+    virtual void processImagesCUDA() override;
+    virtual void processImagesOpenCL() override;
+    virtual void multiThreadProcessImages(OfxRectI p_ProcWindow) override;
 
     void setSrcImg(OFX::Image* p_SrcImg);
-    void setParams(int projectionMode, float fov, float sphereStrength,
-                   float sphereScale, float edgeWidth, float edgeRefraction,
-                   float edgeDispersion, float edgeSoftness);
+    void setParams(float fov, float viewRadius, float peephole,
+                   float edgeWidth, float edgeSoft, float edgeRefr, float edgeDisp,
+                   int samplingMode, int superSample);
 
 private:
     OFX::Image* _srcImg;
-    int   _projectionMode;
-    float _fov;
-    float _sphereStrength;
-    float _sphereScale;
-    float _edgeWidth;
-    float _edgeRefraction;
-    float _edgeDispersion;
-    float _edgeSoftness;
+    float _fov, _vrad, _peep;
+    float _ew, _es, _er, _ed;
+    int   _samplingMode, _superSample;
 };
 
-DomeLensProcessor::DomeLensProcessor(OFX::ImageEffect& p_Instance)
-    : OFX::ImageProcessor(p_Instance),
-      _srcImg(nullptr),
-      _projectionMode(0),
-      _fov(170.0f),
-      _sphereStrength(1.0f),
-      _sphereScale(0.85f),
-      _edgeWidth(0.1f),
-      _edgeRefraction(0.0f),
-      _edgeDispersion(0.5f),
-      _edgeSoftness(0.05f)
+DomeLensFisheyeProcessor::DomeLensFisheyeProcessor(OFX::ImageEffect& p_Instance)
+    : OFX::ImageProcessor(p_Instance), _srcImg(nullptr),
+      _fov(170.f), _vrad(0.85f), _peep(0.f),
+      _ew(0.05f), _es(0.02f), _er(0.3f), _ed(1.f),
+      _samplingMode(2), _superSample(0)
+{}
+
+void DomeLensFisheyeProcessor::setSrcImg(OFX::Image* p_SrcImg) { _srcImg = p_SrcImg; }
+
+void DomeLensFisheyeProcessor::setParams(float fov, float viewRadius, float peephole,
+                                         float edgeWidth, float edgeSoft, float edgeRefr, float edgeDisp,
+                                         int samplingMode, int superSample)
 {
+    _fov = fov; _vrad = viewRadius; _peep = peephole;
+    _ew = edgeWidth; _es = edgeSoft; _er = edgeRefr; _ed = edgeDisp;
+    _samplingMode = samplingMode; _superSample = superSample;
 }
 
-#ifndef __APPLE__
-extern void RunCudaKernel(void* p_Stream, int p_Width, int p_Height,
-                          int p_ProjectionMode, float p_FOV, float p_SphereStrength,
-                          float p_SphereScale, float p_EdgeWidth, float p_EdgeRefraction,
-                          float p_EdgeDispersion, float p_EdgeSoftness,
-                          const float* p_Input, float* p_Output);
-#endif
+////////////////////////////////////////////////////////////////////////////////
 
-void DomeLensProcessor::processImagesCUDA()
+void DomeLensFisheyeProcessor::multiThreadProcessImages(OfxRectI p_ProcWindow)
 {
-#ifndef __APPLE__
-    const OfxRectI& bounds = _srcImg->getBounds();
-    const int width = bounds.x2 - bounds.x1;
-    const int height = bounds.y2 - bounds.y1;
-    float* input = static_cast<float*>(_srcImg->getPixelData());
-    float* output = static_cast<float*>(_dstImg->getPixelData());
-    RunCudaKernel(_pCudaStream, width, height,
-                  _projectionMode, _fov, _sphereStrength,
-                  _sphereScale, _edgeWidth, _edgeRefraction,
-                  _edgeDispersion, _edgeSoftness,
-                  input, output);
-#endif
-}
-
-extern void RunOpenCLKernel(void* p_CmdQ, int p_Width, int p_Height,
-                            int p_ProjectionMode, float p_FOV, float p_SphereStrength,
-                            float p_SphereScale, float p_EdgeWidth, float p_EdgeRefraction,
-                            float p_EdgeDispersion, float p_EdgeSoftness,
-                            const float* p_Input, float* p_Output);
-
-void DomeLensProcessor::processImagesOpenCL()
-{
-    const OfxRectI& bounds = _srcImg->getBounds();
-    const int width = bounds.x2 - bounds.x1;
-    const int height = bounds.y2 - bounds.y1;
-    float* input = static_cast<float*>(_srcImg->getPixelData());
-    float* output = static_cast<float*>(_dstImg->getPixelData());
-    RunOpenCLKernel(_pOpenCLCmdQ, width, height,
-                    _projectionMode, _fov, _sphereStrength,
-                    _sphereScale, _edgeWidth, _edgeRefraction,
-                    _edgeDispersion, _edgeSoftness,
-                    input, output);
-}
-
-// CPU fallback. Mirrors the GPU kernel math.
-void DomeLensProcessor::multiThreadProcessImages(OfxRectI p_ProcWindow)
-{
-    const OfxRectI& bounds = _srcImg->getBounds();
+    OfxRectI bounds = _srcImg->getRegionOfDefinition();
     const int W = bounds.x2 - bounds.x1;
     const int H = bounds.y2 - bounds.y1;
-    const float Wf = (float)W;
-    const float Hf = (float)H;
-    const float s1 = (Wf > Hf) ? (Wf / Hf) : 1.0f;
-    const float s2 = (Hf > Wf) ? (Hf / Wf) : 1.0f;
-    const float sphereScale = std::max(_sphereScale, 0.0001f);
-    const float ew = std::max(_edgeWidth, 0.0001f);
-    const float es = std::max(_edgeSoftness, 0.0001f);
+    const float s1 = fmaxf((float)W / (float)H, 1.0f);
+    const float s2 = fmaxf((float)H / (float)W, 1.0f);
 
-    for (int y = p_ProcWindow.y1; y < p_ProcWindow.y2; ++y)
-    {
+    const float* src = static_cast<const float*>(_srcImg->getPixelData());
+
+    const int jitterN = (_superSample == 0) ? 1 : (_superSample == 1 ? 2 : 4);
+    const float jStep = 1.0f / (float)jitterN;
+    const float jHalf = jStep * 0.5f;
+
+    for (int y = p_ProcWindow.y1; y < p_ProcWindow.y2; ++y) {
         if (_effect.abort()) break;
-        float* dstPix = static_cast<float*>(_dstImg->getPixelAddress(p_ProcWindow.x1, y));
+        float* dstRow = static_cast<float*>(_dstImg->getPixelAddress(p_ProcWindow.x1, y));
 
-        for (int x = p_ProcWindow.x1; x < p_ProcWindow.x2; ++x)
-        {
-            const float u = ((float)x + 0.5f) / Wf;
-            const float v = ((float)y + 0.5f) / Hf;
-            const float cu = (u - 0.5f) * 2.0f * s1;
-            const float cv = (v - 0.5f) * 2.0f * s2;
-            const float i_norm = std::sqrt(cu * cu + cv * cv);
-            const float i_sphere = i_norm / sphereScale;
+        for (int x = p_ProcWindow.x1; x < p_ProcWindow.x2; ++x) {
+            float R = 0, G = 0, B = 0, A = 0;
+            int samples = 0;
 
-            if (i_sphere > 1.0f) {
-                dstPix[0] = dstPix[1] = dstPix[2] = dstPix[3] = 0.0f;
-            } else {
-                const float theta = std::atan2(cv, cu);
-                const float band_t = std::max(0.0f, std::min(1.0f, (i_sphere + _edgeWidth - 1.0f) / ew));
-                const float i_eff = i_sphere - band_t * _edgeRefraction * 0.05f;
-                const float r_src = cpuProjection(_projectionMode, i_eff, _fov, _sphereStrength);
-                const float ca_scale = _edgeDispersion * 0.01f * i_sphere;
-                const float r_R = r_src * (1.0f + ca_scale);
-                const float r_G = r_src;
-                const float r_B = r_src * (1.0f - ca_scale);
-                const float ct = std::cos(theta);
-                const float st = std::sin(theta);
+            for (int jy = 0; jy < jitterN; ++jy) {
+                float subY = (float)y + jHalf + (float)jy * jStep;
+                float v = subY / (float)H;
 
-                auto sample = [&](float ru, float rv, int c) -> float {
-                    float fx = ru * Wf - 0.5f;
-                    float fy = rv * Hf - 0.5f;
-                    int x0 = (int)std::floor(fx);
-                    int y0 = (int)std::floor(fy);
-                    int x1 = x0 + 1;
-                    int y1 = y0 + 1;
-                    if (x0 < 0 || x1 >= W || y0 < 0 || y1 >= H) return 0.0f;
-                    float tx = fx - (float)x0;
-                    float ty = fy - (float)y0;
-                    float* p00 = static_cast<float*>(_srcImg->getPixelAddress(x0, y0));
-                    float* p10 = static_cast<float*>(_srcImg->getPixelAddress(x1, y0));
-                    float* p01 = static_cast<float*>(_srcImg->getPixelAddress(x0, y1));
-                    float* p11 = static_cast<float*>(_srcImg->getPixelAddress(x1, y1));
-                    return p00[c] * (1.0f - tx) * (1.0f - ty)
-                         + p10[c] * tx * (1.0f - ty)
-                         + p01[c] * (1.0f - tx) * ty
-                         + p11[c] * tx * ty;
-                };
+                for (int jx = 0; jx < jitterN; ++jx) {
+                    float subX = (float)x + jHalf + (float)jx * jStep;
+                    float u = subX / (float)W;
 
-                const float R = sample(0.5f + r_R * ct * 0.495f / s1, 0.5f + r_R * st * 0.495f / s2, 0);
-                const float G = sample(0.5f + r_G * ct * 0.495f / s1, 0.5f + r_G * st * 0.495f / s2, 1);
-                const float B = sample(0.5f + r_B * ct * 0.495f / s1, 0.5f + r_B * st * 0.495f / s2, 2);
-                const float alpha = std::max(0.0f, std::min(1.0f, (1.0f - i_sphere) / es));
+                    float radial = compute_radial(u, v, s1, s2, _vrad);
+                    float theta  = compute_theta(u, v);
 
-                dstPix[0] = R * alpha;
-                dstPix[1] = G * alpha;
-                dstPix[2] = B * alpha;
-                dstPix[3] = alpha;
+                    float projR = fisheye_project(radial, _fov, _peep);
+                    float bandT = compute_band_gate(radial, _ew);
+                    float refrR = projR + bandT * _er * 0.05f;
+
+                    float rOff = -bandT * _ed * 0.01f;
+                    float bOff = +bandT * _ed * 0.01f;
+
+                    auto sampleAt = [&](float r, int c) -> float {
+                        float fx = 0.5f + r * 0.495f * cosf(theta) / (2.0f * s1);
+                        float fy = 0.5f + r * 0.495f * sinf(theta) / (2.0f * s2);
+                        float sx = fx * (float)W;
+                        float sy = fy * (float)H;
+                        return sample_channel(src, W, H, sx, sy, c, _samplingMode);
+                    };
+
+                    float r = sampleAt(refrR + rOff, 0);
+                    float g = sampleAt(refrR,        1);
+                    float b = sampleAt(refrR + bOff, 2);
+                    float a = soft_alpha(radial, _es);
+
+                    R += r; G += g; B += b; A += a;
+                    ++samples;
+                }
             }
-            dstPix += 4;
+
+            float inv = (samples > 0) ? 1.0f / (float)samples : 0.0f;
+            R *= inv; G *= inv; B *= inv; A *= inv;
+
+            // Pre-multiplied alpha
+            dstRow[0] = R * A;
+            dstRow[1] = G * A;
+            dstRow[2] = B * A;
+            dstRow[3] = A;
+            dstRow += 4;
         }
     }
 }
 
-void DomeLensProcessor::setSrcImg(OFX::Image* p_SrcImg) { _srcImg = p_SrcImg; }
-void DomeLensProcessor::setParams(int projectionMode, float fov, float sphereStrength,
-                                  float sphereScale, float edgeWidth, float edgeRefraction,
-                                  float edgeDispersion, float edgeSoftness)
-{
-    _projectionMode = projectionMode;
-    _fov = fov;
-    _sphereStrength = sphereStrength;
-    _sphereScale = sphereScale;
-    _edgeWidth = edgeWidth;
-    _edgeRefraction = edgeRefraction;
-    _edgeDispersion = edgeDispersion;
-    _edgeSoftness = edgeSoftness;
-}
+// GPU stubs -- fall through to CPU. Replaced in Tasks 6 (CUDA) and 9 (OpenCL).
+void DomeLensFisheyeProcessor::processImagesCUDA()   { multiThreadProcessImages(_renderWindow); }
+void DomeLensFisheyeProcessor::processImagesOpenCL() { multiThreadProcessImages(_renderWindow); }
 
 ////////////////////////////////////////////////////////////////////////////////
 
-class DomeLensFisheye : public OFX::ImageEffect
+class DomeLensFisheyePlugin : public OFX::ImageEffect
 {
 public:
-    explicit DomeLensFisheye(OfxImageEffectHandle p_Handle);
-
-    virtual void render(const OFX::RenderArguments& p_Args);
-    virtual bool isIdentity(const OFX::IsIdentityArguments& p_Args, OFX::Clip*& p_IdentityClip, double& p_IdentityTime);
-
-    void setupAndProcess(DomeLensProcessor& p_Processor, const OFX::RenderArguments& p_Args);
+    explicit DomeLensFisheyePlugin(OfxImageEffectHandle p_Handle);
+    virtual void render(const OFX::RenderArguments& p_Args) override;
 
 private:
-    OFX::Clip* m_DstClip;
-    OFX::Clip* m_SrcClip;
+    void setupAndProcess(DomeLensFisheyeProcessor& p_Proc, const OFX::RenderArguments& p_Args);
 
-    OFX::ChoiceParam* m_ProjectionMode;
-    OFX::DoubleParam* m_FOV;
-    OFX::DoubleParam* m_SphereStrength;
-    OFX::DoubleParam* m_SphereScale;
-    OFX::DoubleParam* m_EdgeWidth;
-    OFX::DoubleParam* m_EdgeRefraction;
-    OFX::DoubleParam* m_EdgeDispersion;
-    OFX::DoubleParam* m_EdgeSoftness;
+    OFX::Clip* _dstClip;
+    OFX::Clip* _srcClip;
+    OFX::DoubleParam* _fov;
+    OFX::DoubleParam* _viewRadius;
+    OFX::DoubleParam* _peephole;
+    OFX::DoubleParam* _edgeWidth;
+    OFX::DoubleParam* _edgeSoft;
+    OFX::DoubleParam* _edgeRefr;
+    OFX::DoubleParam* _edgeDisp;
+    OFX::ChoiceParam* _samplingMode;
+    OFX::ChoiceParam* _superSample;
 };
 
-DomeLensFisheye::DomeLensFisheye(OfxImageEffectHandle p_Handle)
-    : ImageEffect(p_Handle)
+DomeLensFisheyePlugin::DomeLensFisheyePlugin(OfxImageEffectHandle p_Handle)
+    : OFX::ImageEffect(p_Handle)
 {
-    m_DstClip = fetchClip(kOfxImageEffectOutputClipName);
-    m_SrcClip = fetchClip(kOfxImageEffectSimpleSourceClipName);
+    _dstClip = fetchClip(kOfxImageEffectOutputClipName);
+    _srcClip = fetchClip(kOfxImageEffectSimpleSourceClipName);
 
-    m_ProjectionMode = fetchChoiceParam("projectionMode");
-    m_FOV = fetchDoubleParam("fov");
-    m_SphereStrength = fetchDoubleParam("sphereStrength");
-    m_SphereScale = fetchDoubleParam("sphereScale");
-    m_EdgeWidth = fetchDoubleParam("edgeWidth");
-    m_EdgeRefraction = fetchDoubleParam("edgeRefraction");
-    m_EdgeDispersion = fetchDoubleParam("edgeDispersion");
-    m_EdgeSoftness = fetchDoubleParam("edgeSoftness");
+    _fov         = fetchDoubleParam(kParamFov);
+    _viewRadius  = fetchDoubleParam(kParamViewRadius);
+    _peephole    = fetchDoubleParam(kParamPeephole);
+    _edgeWidth   = fetchDoubleParam(kParamEdgeWidth);
+    _edgeSoft    = fetchDoubleParam(kParamEdgeSoftness);
+    _edgeRefr    = fetchDoubleParam(kParamEdgeRefraction);
+    _edgeDisp    = fetchDoubleParam(kParamEdgeDispersion);
+    _samplingMode = fetchChoiceParam(kParamSamplingMode);
+    _superSample  = fetchChoiceParam(kParamSuperSample);
 }
 
-void DomeLensFisheye::render(const OFX::RenderArguments& p_Args)
+void DomeLensFisheyePlugin::render(const OFX::RenderArguments& p_Args)
 {
-    if ((m_DstClip->getPixelDepth() == OFX::eBitDepthFloat) &&
-        (m_DstClip->getPixelComponents() == OFX::ePixelComponentRGBA))
-    {
-        DomeLensProcessor proc(*this);
-        setupAndProcess(proc, p_Args);
-    }
-    else
-    {
+    if (_dstClip->getPixelDepth() != OFX::eBitDepthFloat ||
+        _dstClip->getPixelComponents() != OFX::ePixelComponentRGBA) {
         OFX::throwSuiteStatusException(kOfxStatErrUnsupported);
     }
+    DomeLensFisheyeProcessor proc(*this);
+    setupAndProcess(proc, p_Args);
 }
 
-bool DomeLensFisheye::isIdentity(const OFX::IsIdentityArguments&, OFX::Clip*&, double&)
+void DomeLensFisheyePlugin::setupAndProcess(DomeLensFisheyeProcessor& p_Proc,
+                                            const OFX::RenderArguments& p_Args)
 {
-    return false;
-}
+    std::unique_ptr<OFX::Image> dst(_dstClip->fetchImage(p_Args.time));
+    std::unique_ptr<OFX::Image> src(_srcClip->fetchImage(p_Args.time));
 
-void DomeLensFisheye::setupAndProcess(DomeLensProcessor& p_Processor, const OFX::RenderArguments& p_Args)
-{
-    std::unique_ptr<OFX::Image> dst(m_DstClip->fetchImage(p_Args.time));
-    OFX::BitDepthEnum dstBitDepth = dst->getPixelDepth();
-    OFX::PixelComponentEnum dstComponents = dst->getPixelComponents();
+    double fov, vrad, peep, ew, es, er, ed;
+    _fov->getValueAtTime(p_Args.time, fov);
+    _viewRadius->getValueAtTime(p_Args.time, vrad);
+    _peephole->getValueAtTime(p_Args.time, peep);
+    _edgeWidth->getValueAtTime(p_Args.time, ew);
+    _edgeSoft->getValueAtTime(p_Args.time, es);
+    _edgeRefr->getValueAtTime(p_Args.time, er);
+    _edgeDisp->getValueAtTime(p_Args.time, ed);
 
-    std::unique_ptr<OFX::Image> src(m_SrcClip->fetchImage(p_Args.time));
-    OFX::BitDepthEnum srcBitDepth = src->getPixelDepth();
-    OFX::PixelComponentEnum srcComponents = src->getPixelComponents();
+    int samplingMode = 0;
+    int superSample  = 0;
+    _samplingMode->getValueAtTime(p_Args.time, samplingMode);
+    _superSample->getValueAtTime(p_Args.time, superSample);
 
-    if ((srcBitDepth != dstBitDepth) || (srcComponents != dstComponents))
-    {
-        OFX::throwSuiteStatusException(kOfxStatErrValue);
-    }
-
-    int projectionMode = 0;
-    m_ProjectionMode->getValueAtTime(p_Args.time, projectionMode);
-    const double fov            = m_FOV->getValueAtTime(p_Args.time);
-    const double sphereStrength = m_SphereStrength->getValueAtTime(p_Args.time);
-    const double sphereScale    = m_SphereScale->getValueAtTime(p_Args.time);
-    const double edgeWidth      = m_EdgeWidth->getValueAtTime(p_Args.time);
-    const double edgeRefraction = m_EdgeRefraction->getValueAtTime(p_Args.time);
-    const double edgeDispersion = m_EdgeDispersion->getValueAtTime(p_Args.time);
-    const double edgeSoftness   = m_EdgeSoftness->getValueAtTime(p_Args.time);
-
-    p_Processor.setDstImg(dst.get());
-    p_Processor.setSrcImg(src.get());
-    p_Processor.setGPURenderArgs(p_Args);
-    p_Processor.setRenderWindow(p_Args.renderWindow);
-    p_Processor.setParams(projectionMode,
-                          (float)fov, (float)sphereStrength, (float)sphereScale,
-                          (float)edgeWidth, (float)edgeRefraction,
-                          (float)edgeDispersion, (float)edgeSoftness);
-    p_Processor.process();
+    p_Proc.setParams((float)fov, (float)vrad, (float)peep,
+                     (float)ew, (float)es, (float)er, (float)ed,
+                     samplingMode, superSample);
+    p_Proc.setDstImg(dst.get());
+    p_Proc.setSrcImg(src.get());
+    p_Proc.setRenderWindow(p_Args.renderWindow);
+    p_Proc.process();
 }
 
 ////////////////////////////////////////////////////////////////////////////////
@@ -426,7 +330,7 @@ void DomeLensFisheyeFactory::describeInContext(OFX::ImageEffectDescriptor& p_Des
         edgePage->addChild(*p);
     }
     {
-        OFX::DoubleParamDescriptor* p = p_Desc.defineDoubleParam(kParamEdgeSoft);
+        OFX::DoubleParamDescriptor* p = p_Desc.defineDoubleParam(kParamEdgeSoftness);
         p->setLabels("Edge Softness", "Edge Softness", "Edge Softness");
         p->setHint("Width of the alpha falloff at the sphere edge.");
         p->setDefault(0.02);
@@ -436,7 +340,7 @@ void DomeLensFisheyeFactory::describeInContext(OFX::ImageEffectDescriptor& p_Des
         edgePage->addChild(*p);
     }
     {
-        OFX::DoubleParamDescriptor* p = p_Desc.defineDoubleParam(kParamEdgeRefr);
+        OFX::DoubleParamDescriptor* p = p_Desc.defineDoubleParam(kParamEdgeRefraction);
         p->setLabels("Edge Refraction", "Edge Refraction", "Edge Refraction");
         p->setHint("Strength of radial refraction inside the edge band.");
         p->setDefault(0.30);
@@ -446,7 +350,7 @@ void DomeLensFisheyeFactory::describeInContext(OFX::ImageEffectDescriptor& p_Des
         edgePage->addChild(*p);
     }
     {
-        OFX::DoubleParamDescriptor* p = p_Desc.defineDoubleParam(kParamEdgeDisp);
+        OFX::DoubleParamDescriptor* p = p_Desc.defineDoubleParam(kParamEdgeDispersion);
         p->setLabels("Edge Dispersion", "Edge Dispersion", "Edge Dispersion");
         p->setHint("Spectral chromatic aberration strength along the radial axis.");
         p->setDefault(1.0);
@@ -480,9 +384,9 @@ void DomeLensFisheyeFactory::describeInContext(OFX::ImageEffectDescriptor& p_Des
     }
 }
 
-ImageEffect* DomeLensFisheyeFactory::createInstance(OfxImageEffectHandle p_Handle, ContextEnum /*p_Context*/)
+OFX::ImageEffect* DomeLensFisheyeFactory::createInstance(OfxImageEffectHandle p_Handle, OFX::ContextEnum /*p_Context*/)
 {
-    return new DomeLensFisheye(p_Handle);
+    return new DomeLensFisheyePlugin(p_Handle);
 }
 
 void OFX::Plugin::getPluginIDs(PluginFactoryArray& p_FactoryArray)
