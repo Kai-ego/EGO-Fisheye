@@ -15,6 +15,13 @@ projects/x64/
 *.iobj
 *.ipdb
 *.log
+*.ofx.log
+*.opensdf
+*.sdf
+*.vsidx
+*.opendb
+*.db
+ipch/
 
 # Temp research files
 _research_tmp/
