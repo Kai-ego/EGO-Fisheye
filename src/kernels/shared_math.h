@@ -22,7 +22,8 @@ DLF_DEV_HOST float compute_theta(float u, float v) {
 
 DLF_DEV_HOST float fisheye_project(float radial, float fov, float peephole) {
     if (radial <= 0.0f) return 0.0f;
-    float exponent = 1.0f + (fov*fov/8100.0f - 1.0f) * powf(radial, peephole * 8.0f);
+    float p = fmaxf(peephole, 0.0f);
+    float exponent = 1.0f + (fov*fov/8100.0f - 1.0f) * powf(radial, p * 8.0f);
     return powf(radial, exponent);
 }
 
@@ -81,6 +82,7 @@ DLF_DEV_HOST float sample_bicubic(const float* img, int W, int H, float fx, floa
     float dx = fx - (float)ix;
     float dy = fy - (float)iy;
     float sum = 0.0f;
+    float wsum = 0.0f;
     for (int j = -1; j <= 2; ++j) {
         int yy = iy + j;
         if (yy < 0 || yy >= H) continue;
@@ -89,10 +91,12 @@ DLF_DEV_HOST float sample_bicubic(const float* img, int W, int H, float fx, floa
             int xx = ix + i;
             if (xx < 0 || xx >= W) continue;
             float wx = mitchell_weight((float)i - dx);
-            sum += img[(yy*W + xx)*4 + c] * wx * wy;
+            float w = wx * wy;
+            sum  += img[(yy*W + xx)*4 + c] * w;
+            wsum += w;
         }
     }
-    return sum;
+    return (wsum > 1e-6f) ? sum / wsum : 0.0f;
 }
 
 DLF_DEV_HOST float lanczos4_weight(float x) {

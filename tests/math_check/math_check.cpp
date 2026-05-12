@@ -59,6 +59,38 @@ int main() {
     check("lanczos4_weight(5)",
           lanczos4_weight(5.0f), 0.0f);
 
+    // Lock in: fisheye_project clamps negative peephole to 0 (safe default behavior)
+    check("fisheye_project(r=0.5, fov=170, peep=-1) == peep=0",
+          fisheye_project(0.5f, 170.0f, -1.0f),
+          fisheye_project(0.5f, 170.0f, 0.0f));
+
+    // Lock in: sample_bicubic normalises at borders. Build a small synthetic
+    // constant-value image; bicubic sample at the centre should reproduce the
+    // constant exactly (no bias).
+    {
+        const int W = 8, H = 8;
+        float img[W*H*4];
+        for (int i = 0; i < W*H*4; ++i) img[i] = 0.42f;
+        // Centre of frame, mode-1 bicubic, channel R
+        float r = sample_bicubic(img, W, H, 4.0f, 4.0f, 0);
+        check("sample_bicubic constant=0.42 at centre returns 0.42",
+              r, 0.42f, 1e-3f);
+        // Near corner where many taps would fall outside frame
+        float rCorner = sample_bicubic(img, W, H, 0.5f, 0.5f, 0);
+        check("sample_bicubic constant=0.42 near corner returns 0.42 (wsum norm)",
+              rCorner, 0.42f, 1e-3f);
+    }
+
+    // Lock in: sample_lanczos4 already normalises (verify with same pattern)
+    {
+        const int W = 8, H = 8;
+        float img[W*H*4];
+        for (int i = 0; i < W*H*4; ++i) img[i] = 0.42f;
+        float r = sample_lanczos4(img, W, H, 4.0f, 4.0f, 0);
+        check("sample_lanczos4 constant=0.42 at centre returns 0.42",
+              r, 0.42f, 1e-3f);
+    }
+
     if (g_failures == 0) {
         std::printf("\nAll math checks passed.\n");
         return 0;
