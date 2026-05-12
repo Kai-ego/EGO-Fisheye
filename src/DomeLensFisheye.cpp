@@ -78,7 +78,7 @@ void DomeLensFisheyeProcessor::setParams(float fov, float viewRadius, float peep
 
 void DomeLensFisheyeProcessor::multiThreadProcessImages(OfxRectI p_ProcWindow)
 {
-    OfxRectI bounds = _srcImg->getRegionOfDefinition();
+    OfxRectI bounds = _srcImg->getBounds();
     const int W = bounds.x2 - bounds.x1;
     const int H = bounds.y2 - bounds.y1;
     const float s1 = fmaxf((float)W / (float)H, 1.0f);
@@ -228,6 +228,7 @@ void DomeLensFisheyePlugin::setupAndProcess(DomeLensFisheyeProcessor& p_Proc,
     p_Proc.setDstImg(dst.get());
     p_Proc.setSrcImg(src.get());
     p_Proc.setRenderWindow(p_Args.renderWindow);
+    p_Proc.setGPURenderArgs(p_Args);   // populates _pCudaStream, _pOpenCLCmdQ, _isEnabledCudaRender, _isEnabledOpenCLRender
     p_Proc.process();
 }
 
