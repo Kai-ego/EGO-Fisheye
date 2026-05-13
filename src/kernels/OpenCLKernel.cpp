@@ -3,7 +3,7 @@
 #include <mutex>
 #include <string>
 
-const char* kDomeLensFisheyeOpenCLSource = R"CLC(
+const char* kDomeLensOpenCLSource = R"CLC(
 inline float compute_radial(float u, float v, float s1, float s2, float vrad) {
     float dx = (u - 0.5f) * 2.0f * s1;
     float dy = (v - 0.5f) * 2.0f * s2;
@@ -157,9 +157,11 @@ inline float bloom_threshold_softknee(float luma, float threshold, float knee) {
     return t * t * kneeWidth;
 }
 
-__kernel void DomeLensFisheyeMainKernel(
+__kernel void DomeLensMainKernel(
     int W, int H,
-    float fov, float vrad,
+    int projectionMode,      // 0 = Fisheye, 1 = Sphere
+    float projAmount,        // FOV for mode=0, SphereStrength for mode=1
+    float vrad,
     float ew, float es, float er, float ed,
     float edgeBlur, float edgeHighlight, float bloomThreshold,
     int samplingMode, int superSample,
@@ -189,7 +191,9 @@ __kernel void DomeLensFisheyeMainKernel(
             float radial = compute_radial(u, v, s1, s2, vrad);
             float theta  = compute_theta(u, v);
 
-            float projR = fisheye_project(radial, fov);
+            float projR = (projectionMode == 0)
+                ? fisheye_project(radial, projAmount)
+                : sphere_project(radial, projAmount);
             float bandT = compute_band_gate(radial, ew);
             float refrR = projR + bandT * er * 0.05f;
             float rOff = -bandT * ed * 0.01f;
@@ -254,7 +258,7 @@ __kernel void DomeLensFisheyeMainKernel(
     highlight_out[y * W + x] = hl;
 }
 
-__kernel void DomeLensFisheyeBloomHKernel(
+__kernel void DomeLensBloomHKernel(
     int W, int H, float radius,
     __global const float* highlight_in, __global float* h_out)
 {
@@ -275,7 +279,7 @@ __kernel void DomeLensFisheyeBloomHKernel(
     h_out[y * W + x] = (wsum > 1e-6f) ? sum / wsum : 0.0f;
 }
 
-__kernel void DomeLensFisheyeBloomVKernel(
+__kernel void DomeLensBloomVKernel(
     int W, int H, float radius,
     __global const float* bloom_h_in,
     __global const float* main_in,
@@ -304,7 +308,7 @@ __kernel void DomeLensFisheyeBloomVKernel(
     bloomed_out[idx + 3] = main_in[idx + 3];
 }
 
-__kernel void DomeLensFisheyeSpreadHKernel(
+__kernel void DomeLensSpreadHKernel(
     int W, int H, float radius,
     __global const float* bloomed_in, __global float* spread_h_out)
 {
@@ -334,7 +338,7 @@ __kernel void DomeLensFisheyeSpreadHKernel(
     spread_h_out[oIdx + 3] = sumA * invW;
 }
 
-__kernel void DomeLensFisheyeSpreadVKernel(
+__kernel void DomeLensSpreadVKernel(
     int W, int H, float radius, float vrad, float edgeSpread,
     __global const float* spread_h_in,
     __global const float* bloomed_in,
@@ -415,7 +419,7 @@ static KernelCache* getOrBuildKernelCache(cl_command_queue cmdQ) {
     clGetCommandQueueInfo(cmdQ, CL_QUEUE_DEVICE, sizeof(dev), &dev, nullptr);
 
     cl_int err = 0;
-    const char* src = kDomeLensFisheyeOpenCLSource;
+    const char* src = kDomeLensOpenCLSource;
     cl_program prog = clCreateProgramWithSource(ctx, 1, &src, nullptr, &err);
     if (!checkErr(err, "clCreateProgramWithSource")) return nullptr;
 
@@ -425,25 +429,25 @@ static KernelCache* getOrBuildKernelCache(cl_command_queue cmdQ) {
         return nullptr;
     }
 
-    cl_kernel main_k = clCreateKernel(prog, "DomeLensFisheyeMainKernel", &err);
+    cl_kernel main_k = clCreateKernel(prog, "DomeLensMainKernel", &err);
     if (!checkErr(err, "clCreateKernel main")) {
         clReleaseProgram(prog);
         return nullptr;
     }
-    cl_kernel bh_k = clCreateKernel(prog, "DomeLensFisheyeBloomHKernel", &err);
+    cl_kernel bh_k = clCreateKernel(prog, "DomeLensBloomHKernel", &err);
     if (!checkErr(err, "clCreateKernel bloom_h")) {
         clReleaseKernel(main_k);
         clReleaseProgram(prog);
         return nullptr;
     }
-    cl_kernel bv_k = clCreateKernel(prog, "DomeLensFisheyeBloomVKernel", &err);
+    cl_kernel bv_k = clCreateKernel(prog, "DomeLensBloomVKernel", &err);
     if (!checkErr(err, "clCreateKernel bloom_v")) {
         clReleaseKernel(bh_k);
         clReleaseKernel(main_k);
         clReleaseProgram(prog);
         return nullptr;
     }
-    cl_kernel sh_k = clCreateKernel(prog, "DomeLensFisheyeSpreadHKernel", &err);
+    cl_kernel sh_k = clCreateKernel(prog, "DomeLensSpreadHKernel", &err);
     if (!checkErr(err, "clCreateKernel spread_h")) {
         clReleaseKernel(bv_k);
         clReleaseKernel(bh_k);
@@ -451,7 +455,7 @@ static KernelCache* getOrBuildKernelCache(cl_command_queue cmdQ) {
         clReleaseProgram(prog);
         return nullptr;
     }
-    cl_kernel sv_k = clCreateKernel(prog, "DomeLensFisheyeSpreadVKernel", &err);
+    cl_kernel sv_k = clCreateKernel(prog, "DomeLensSpreadVKernel", &err);
     if (!checkErr(err, "clCreateKernel spread_v")) {
         clReleaseKernel(sh_k);
         clReleaseKernel(bv_k);
@@ -466,9 +470,9 @@ static KernelCache* getOrBuildKernelCache(cl_command_queue cmdQ) {
     return &inserted.first->second;
 }
 
-extern "C" void RunDomeLensFisheyeMainKernel_CL(
+extern "C" void RunDomeLensMainKernel_CL(
     void* p_CmdQ, int W, int H,
-    float fov, float vrad,
+    int projectionMode, float projAmount, float vrad,
     float ew, float es, float er, float ed,
     float edgeBlur, float edgeHighlight, float bloomThreshold,
     int samplingMode, int superSample,
@@ -486,7 +490,8 @@ extern "C" void RunDomeLensFisheyeMainKernel_CL(
     int argIdx = 0;
     err |= clSetKernelArg(kc->main_kernel, argIdx++, sizeof(int),   &W);
     err |= clSetKernelArg(kc->main_kernel, argIdx++, sizeof(int),   &H);
-    err |= clSetKernelArg(kc->main_kernel, argIdx++, sizeof(float), &fov);
+    err |= clSetKernelArg(kc->main_kernel, argIdx++, sizeof(int),   &projectionMode);
+    err |= clSetKernelArg(kc->main_kernel, argIdx++, sizeof(float), &projAmount);
     err |= clSetKernelArg(kc->main_kernel, argIdx++, sizeof(float), &vrad);
     err |= clSetKernelArg(kc->main_kernel, argIdx++, sizeof(float), &ew);
     err |= clSetKernelArg(kc->main_kernel, argIdx++, sizeof(float), &es);
@@ -510,7 +515,7 @@ extern "C" void RunDomeLensFisheyeMainKernel_CL(
     clEnqueueNDRangeKernel(cmdQ, kc->main_kernel, 2, nullptr, global, local, 0, nullptr, nullptr);
 }
 
-extern "C" void RunDomeLensFisheyeBloomHKernel_CL(
+extern "C" void RunDomeLensBloomHKernel_CL(
     void* p_CmdQ, int W, int H, float radius,
     const float* highlight_in, float* h_out)
 {
@@ -538,7 +543,7 @@ extern "C" void RunDomeLensFisheyeBloomHKernel_CL(
     clEnqueueNDRangeKernel(cmdQ, kc->bloom_h_kernel, 2, nullptr, global, local, 0, nullptr, nullptr);
 }
 
-extern "C" void RunDomeLensFisheyeBloomVKernel_CL(
+extern "C" void RunDomeLensBloomVKernel_CL(
     void* p_CmdQ, int W, int H, float radius,
     const float* bloom_h_in, const float* main_in, float* bloomed_out)
 {
@@ -568,7 +573,7 @@ extern "C" void RunDomeLensFisheyeBloomVKernel_CL(
     clEnqueueNDRangeKernel(cmdQ, kc->bloom_v_kernel, 2, nullptr, global, local, 0, nullptr, nullptr);
 }
 
-extern "C" void RunDomeLensFisheyeSpreadHKernel_CL(
+extern "C" void RunDomeLensSpreadHKernel_CL(
     void* p_CmdQ, int W, int H, float radius,
     const float* bloomed_in, float* spread_h_out)
 {
@@ -596,7 +601,7 @@ extern "C" void RunDomeLensFisheyeSpreadHKernel_CL(
     clEnqueueNDRangeKernel(cmdQ, kc->spread_h_kernel, 2, nullptr, global, local, 0, nullptr, nullptr);
 }
 
-extern "C" void RunDomeLensFisheyeSpreadVKernel_CL(
+extern "C" void RunDomeLensSpreadVKernel_CL(
     void* p_CmdQ, int W, int H, float radius, float vrad, float edgeSpread,
     const float* spread_h_in, const float* bloomed_in, float* dst_out)
 {

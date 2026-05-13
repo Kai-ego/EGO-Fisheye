@@ -1,9 +1,11 @@
 #include <cuda_runtime.h>
 #include "shared_math.h"
 
-__global__ void DomeLensFisheyeMainKernel(
+__global__ void DomeLensMainKernel(
     int W, int H,
-    float fov, float vrad,
+    int projectionMode,      // 0 = Fisheye, 1 = Sphere
+    float projAmount,        // FOV for mode=0, SphereStrength for mode=1
+    float vrad,
     float ew, float es, float er, float ed,
     float edgeBlur, float edgeHighlight, float bloomThreshold,
     int samplingMode, int superSample,
@@ -34,7 +36,9 @@ __global__ void DomeLensFisheyeMainKernel(
             float radial = compute_radial(u, v, s1, s2, vrad);
             float theta  = compute_theta(u, v);
 
-            float projR = fisheye_project(radial, fov);
+            float projR = (projectionMode == 0)
+                ? fisheye_project(radial, projAmount)
+                : sphere_project(radial, projAmount);
             float bandT = compute_band_gate(radial, ew);
             float refrR = projR + bandT * er * 0.05f;
 
@@ -106,9 +110,9 @@ __global__ void DomeLensFisheyeMainKernel(
     highlight_out[(size_t)y * W + x] = hl;
 }
 
-extern "C" void RunDomeLensFisheyeMainKernel(
+extern "C" void RunDomeLensMainKernel(
     void* p_Stream, int W, int H,
-    float fov, float vrad,
+    int projectionMode, float projAmount, float vrad,
     float ew, float es, float er, float ed,
     float edgeBlur, float edgeHighlight, float bloomThreshold,
     int samplingMode, int superSample,
@@ -118,13 +122,13 @@ extern "C" void RunDomeLensFisheyeMainKernel(
     dim3 blocks((W + threads.x - 1) / threads.x,
                 (H + threads.y - 1) / threads.y, 1);
     cudaStream_t stream = static_cast<cudaStream_t>(p_Stream);
-    DomeLensFisheyeMainKernel<<<blocks, threads, 0, stream>>>(
-        W, H, fov, vrad, ew, es, er, ed,
+    DomeLensMainKernel<<<blocks, threads, 0, stream>>>(
+        W, H, projectionMode, projAmount, vrad, ew, es, er, ed,
         edgeBlur, edgeHighlight, bloomThreshold,
         samplingMode, superSample, input, output, highlight_out);
 }
 
-__global__ void DomeLensFisheyeBloomHKernel(
+__global__ void DomeLensBloomHKernel(
     int W, int H, float radius,
     const float* highlight_in, float* h_out)
 {
@@ -145,7 +149,7 @@ __global__ void DomeLensFisheyeBloomHKernel(
     h_out[(size_t)y * W + x] = (wsum > 1e-6f) ? sum / wsum : 0.0f;
 }
 
-extern "C" void RunDomeLensFisheyeBloomHKernel(
+extern "C" void RunDomeLensBloomHKernel(
     void* p_Stream, int W, int H, float radius,
     const float* highlight_in, float* h_out)
 {
@@ -153,11 +157,11 @@ extern "C" void RunDomeLensFisheyeBloomHKernel(
     dim3 blocks((W + threads.x - 1) / threads.x,
                 (H + threads.y - 1) / threads.y, 1);
     cudaStream_t stream = static_cast<cudaStream_t>(p_Stream);
-    DomeLensFisheyeBloomHKernel<<<blocks, threads, 0, stream>>>(
+    DomeLensBloomHKernel<<<blocks, threads, 0, stream>>>(
         W, H, radius, highlight_in, h_out);
 }
 
-__global__ void DomeLensFisheyeBloomVKernel(
+__global__ void DomeLensBloomVKernel(
     int W, int H, float radius,
     const float* bloom_h_in, const float* main_in, float* bloomed_out)
 {
@@ -184,7 +188,7 @@ __global__ void DomeLensFisheyeBloomVKernel(
     bloomed_out[idx + 3] = main_in[idx + 3];
 }
 
-extern "C" void RunDomeLensFisheyeBloomVKernel(
+extern "C" void RunDomeLensBloomVKernel(
     void* p_Stream, int W, int H, float radius,
     const float* bloom_h_in, const float* main_in, float* bloomed_out)
 {
@@ -192,11 +196,11 @@ extern "C" void RunDomeLensFisheyeBloomVKernel(
     dim3 blocks((W + threads.x - 1) / threads.x,
                 (H + threads.y - 1) / threads.y, 1);
     cudaStream_t stream = static_cast<cudaStream_t>(p_Stream);
-    DomeLensFisheyeBloomVKernel<<<blocks, threads, 0, stream>>>(
+    DomeLensBloomVKernel<<<blocks, threads, 0, stream>>>(
         W, H, radius, bloom_h_in, main_in, bloomed_out);
 }
 
-__global__ void DomeLensFisheyeSpreadHKernel(
+__global__ void DomeLensSpreadHKernel(
     int W, int H, float radius,
     const float* bloomed_in, float* spread_h_out)
 {
@@ -226,7 +230,7 @@ __global__ void DomeLensFisheyeSpreadHKernel(
     spread_h_out[oIdx + 3] = sumA * invW;
 }
 
-extern "C" void RunDomeLensFisheyeSpreadHKernel(
+extern "C" void RunDomeLensSpreadHKernel(
     void* p_Stream, int W, int H, float radius,
     const float* bloomed_in, float* spread_h_out)
 {
@@ -234,11 +238,11 @@ extern "C" void RunDomeLensFisheyeSpreadHKernel(
     dim3 blocks((W + threads.x - 1) / threads.x,
                 (H + threads.y - 1) / threads.y, 1);
     cudaStream_t stream = static_cast<cudaStream_t>(p_Stream);
-    DomeLensFisheyeSpreadHKernel<<<blocks, threads, 0, stream>>>(
+    DomeLensSpreadHKernel<<<blocks, threads, 0, stream>>>(
         W, H, radius, bloomed_in, spread_h_out);
 }
 
-__global__ void DomeLensFisheyeSpreadVKernel(
+__global__ void DomeLensSpreadVKernel(
     int W, int H, float radius, float vrad, float edgeSpread,
     const float* spread_h_in, const float* bloomed_in, float* dst_out)
 {
@@ -282,7 +286,7 @@ __global__ void DomeLensFisheyeSpreadVKernel(
     dst_out[idx + 3] = bloomed_in[idx + 3] * (1.0f - t) + spA * t;
 }
 
-extern "C" void RunDomeLensFisheyeSpreadVKernel(
+extern "C" void RunDomeLensSpreadVKernel(
     void* p_Stream, int W, int H, float radius, float vrad, float edgeSpread,
     const float* spread_h_in, const float* bloomed_in, float* dst_out)
 {
@@ -290,6 +294,6 @@ extern "C" void RunDomeLensFisheyeSpreadVKernel(
     dim3 blocks((W + threads.x - 1) / threads.x,
                 (H + threads.y - 1) / threads.y, 1);
     cudaStream_t stream = static_cast<cudaStream_t>(p_Stream);
-    DomeLensFisheyeSpreadVKernel<<<blocks, threads, 0, stream>>>(
+    DomeLensSpreadVKernel<<<blocks, threads, 0, stream>>>(
         W, H, radius, vrad, edgeSpread, spread_h_in, bloomed_in, dst_out);
 }

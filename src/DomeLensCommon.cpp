@@ -60,9 +60,9 @@ void DomeLensProcessor::processImagesCUDA()
     if (!needBloom && !needSpread) {
         float* hl_dummy = nullptr;
         cudaMalloc((void**)&hl_dummy, totalPixels * sizeof(float));
-        RunDomeLensFisheyeMainKernel(
+        RunDomeLensMainKernel(
             _pCudaStream, W, H,
-            _projAmount, _vrad, _ew, _es, _er, _ed,
+            _projectionMode, _projAmount, _vrad, _ew, _es, _er, _ed,
             _eblur, _ehl, _bthresh,
             _samplingMode, _superSample,
             in, out, hl_dummy);
@@ -76,9 +76,9 @@ void DomeLensProcessor::processImagesCUDA()
     cudaMalloc((void**)&main_buf, totalPixels * 4 * sizeof(float));
     cudaMalloc((void**)&hl_buf,   totalPixels     * sizeof(float));
 
-    RunDomeLensFisheyeMainKernel(
+    RunDomeLensMainKernel(
         _pCudaStream, W, H,
-        _projAmount, _vrad, _ew, _es, _er, _ed,
+        _projectionMode, _projAmount, _vrad, _ew, _es, _er, _ed,
         _eblur, _ehl, _bthresh,
         _samplingMode, _superSample,
         in, main_buf, hl_buf);
@@ -93,15 +93,15 @@ void DomeLensProcessor::processImagesCUDA()
         if (bloomRadius > 30.0f) bloomRadius = 30.0f;
 
         cudaMalloc((void**)&bloom_h_buf, totalPixels * sizeof(float));
-        RunDomeLensFisheyeBloomHKernel(_pCudaStream, W, H, bloomRadius, hl_buf, bloom_h_buf);
+        RunDomeLensBloomHKernel(_pCudaStream, W, H, bloomRadius, hl_buf, bloom_h_buf);
 
         if (!needSpread) {
             // Case B: bloom V composites directly into dst.
-            RunDomeLensFisheyeBloomVKernel(_pCudaStream, W, H, bloomRadius, bloom_h_buf, main_buf, out);
+            RunDomeLensBloomVKernel(_pCudaStream, W, H, bloomRadius, bloom_h_buf, main_buf, out);
         } else {
             // Case C: bloom V composites into bloomed_buf, then spread reads it.
             cudaMalloc((void**)&bloomed_buf, totalPixels * 4 * sizeof(float));
-            RunDomeLensFisheyeBloomVKernel(_pCudaStream, W, H, bloomRadius, bloom_h_buf, main_buf, bloomed_buf);
+            RunDomeLensBloomVKernel(_pCudaStream, W, H, bloomRadius, bloom_h_buf, main_buf, bloomed_buf);
             spread_input = bloomed_buf;
         }
     }
@@ -110,9 +110,9 @@ void DomeLensProcessor::processImagesCUDA()
         // Cases C + D: run spread on spread_input.
         float* spread_h_buf = nullptr;
         cudaMalloc((void**)&spread_h_buf, totalPixels * 4 * sizeof(float));
-        RunDomeLensFisheyeSpreadHKernel(_pCudaStream, W, H, _sradius, spread_input, spread_h_buf);
-        RunDomeLensFisheyeSpreadVKernel(_pCudaStream, W, H, _sradius, _vrad, _espread,
-                                         spread_h_buf, spread_input, out);
+        RunDomeLensSpreadHKernel(_pCudaStream, W, H, _sradius, spread_input, spread_h_buf);
+        RunDomeLensSpreadVKernel(_pCudaStream, W, H, _sradius, _vrad, _espread,
+                                  spread_h_buf, spread_input, out);
         cudaFree(spread_h_buf);
     }
 
@@ -141,9 +141,9 @@ void DomeLensProcessor::processImagesOpenCL()
 
     if (!needBloom && !needSpread) {
         cl_mem hl_dummy = clCreateBuffer(ctx, CL_MEM_READ_WRITE, totalPixels * sizeof(float), nullptr, nullptr);
-        RunDomeLensFisheyeMainKernel_CL(
+        RunDomeLensMainKernel_CL(
             _pOpenCLCmdQ, W, H,
-            _projAmount, _vrad, _ew, _es, _er, _ed,
+            _projectionMode, _projAmount, _vrad, _ew, _es, _er, _ed,
             _eblur, _ehl, _bthresh,
             _samplingMode, _superSample,
             in, out, (float*)hl_dummy);
@@ -154,9 +154,9 @@ void DomeLensProcessor::processImagesOpenCL()
     cl_mem main_buf = clCreateBuffer(ctx, CL_MEM_READ_WRITE, totalPixels * 4 * sizeof(float), nullptr, nullptr);
     cl_mem hl_buf   = clCreateBuffer(ctx, CL_MEM_READ_WRITE, totalPixels     * sizeof(float), nullptr, nullptr);
 
-    RunDomeLensFisheyeMainKernel_CL(
+    RunDomeLensMainKernel_CL(
         _pOpenCLCmdQ, W, H,
-        _projAmount, _vrad, _ew, _es, _er, _ed,
+        _projectionMode, _projAmount, _vrad, _ew, _es, _er, _ed,
         _eblur, _ehl, _bthresh,
         _samplingMode, _superSample,
         in, (float*)main_buf, (float*)hl_buf);
@@ -171,15 +171,15 @@ void DomeLensProcessor::processImagesOpenCL()
         if (bloomRadius > 30.0f) bloomRadius = 30.0f;
 
         bloom_h_buf = clCreateBuffer(ctx, CL_MEM_READ_WRITE, totalPixels * sizeof(float), nullptr, nullptr);
-        RunDomeLensFisheyeBloomHKernel_CL(_pOpenCLCmdQ, W, H, bloomRadius, (float*)hl_buf, (float*)bloom_h_buf);
+        RunDomeLensBloomHKernel_CL(_pOpenCLCmdQ, W, H, bloomRadius, (float*)hl_buf, (float*)bloom_h_buf);
 
         if (!needSpread) {
             // Case B: bloom V composites directly into dst.
-            RunDomeLensFisheyeBloomVKernel_CL(_pOpenCLCmdQ, W, H, bloomRadius, (float*)bloom_h_buf, (float*)main_buf, out);
+            RunDomeLensBloomVKernel_CL(_pOpenCLCmdQ, W, H, bloomRadius, (float*)bloom_h_buf, (float*)main_buf, out);
         } else {
             // Case C: bloom V composites into bloomed_buf, then spread reads it.
             bloomed_buf = clCreateBuffer(ctx, CL_MEM_READ_WRITE, totalPixels * 4 * sizeof(float), nullptr, nullptr);
-            RunDomeLensFisheyeBloomVKernel_CL(_pOpenCLCmdQ, W, H, bloomRadius, (float*)bloom_h_buf, (float*)main_buf, (float*)bloomed_buf);
+            RunDomeLensBloomVKernel_CL(_pOpenCLCmdQ, W, H, bloomRadius, (float*)bloom_h_buf, (float*)main_buf, (float*)bloomed_buf);
             spread_input = bloomed_buf;
         }
     }
@@ -187,9 +187,9 @@ void DomeLensProcessor::processImagesOpenCL()
     if (needSpread) {
         // Cases C + D: run spread on spread_input.
         cl_mem spread_h_buf = clCreateBuffer(ctx, CL_MEM_READ_WRITE, totalPixels * 4 * sizeof(float), nullptr, nullptr);
-        RunDomeLensFisheyeSpreadHKernel_CL(_pOpenCLCmdQ, W, H, _sradius, (float*)spread_input, (float*)spread_h_buf);
-        RunDomeLensFisheyeSpreadVKernel_CL(_pOpenCLCmdQ, W, H, _sradius, _vrad, _espread,
-                                            (float*)spread_h_buf, (float*)spread_input, out);
+        RunDomeLensSpreadHKernel_CL(_pOpenCLCmdQ, W, H, _sradius, (float*)spread_input, (float*)spread_h_buf);
+        RunDomeLensSpreadVKernel_CL(_pOpenCLCmdQ, W, H, _sradius, _vrad, _espread,
+                                     (float*)spread_h_buf, (float*)spread_input, out);
         clReleaseMemObject(spread_h_buf);
     }
 
@@ -307,7 +307,9 @@ void DomeLensProcessor::cpuMainPass(OfxRectI win, int W, int H, float s1, float 
                     float radial = compute_radial(u, v, s1, s2, _vrad);
                     float theta  = compute_theta(u, v);
 
-                    float projR = fisheye_project(radial, _projAmount);
+                    float projR = (_projectionMode == 0)
+                        ? fisheye_project(radial, _projAmount)
+                        : sphere_project(radial, _projAmount);
                     float bandT = compute_band_gate(radial, _ew);
                     float refrR = projR + bandT * _er * 0.05f;
 

@@ -24,54 +24,54 @@
 ////////////////////////////////////////////////////////////////////////////////
 
 // CUDA backend
-extern "C" void RunDomeLensFisheyeMainKernel(
+extern "C" void RunDomeLensMainKernel(
     void* p_Stream, int W, int H,
-    float fov, float vrad,
+    int projectionMode, float projAmount, float vrad,
     float ew, float es, float er, float ed,
     float edgeBlur, float edgeHighlight, float bloomThreshold,
     int samplingMode, int superSample,
     const float* input, float* output, float* highlight_out);
 
-extern "C" void RunDomeLensFisheyeBloomHKernel(
+extern "C" void RunDomeLensBloomHKernel(
     void* p_Stream, int W, int H, float radius,
     const float* highlight_in, float* h_out);
 
-extern "C" void RunDomeLensFisheyeBloomVKernel(
+extern "C" void RunDomeLensBloomVKernel(
     void* p_Stream, int W, int H, float radius,
     const float* bloom_h_in, const float* main_in, float* bloomed_out);
 
 // OpenCL backend
-extern "C" void RunDomeLensFisheyeMainKernel_CL(
+extern "C" void RunDomeLensMainKernel_CL(
     void* p_CmdQ, int W, int H,
-    float fov, float vrad,
+    int projectionMode, float projAmount, float vrad,
     float ew, float es, float er, float ed,
     float edgeBlur, float edgeHighlight, float bloomThreshold,
     int samplingMode, int superSample,
     const float* input, float* output, float* highlight_out);
 
-extern "C" void RunDomeLensFisheyeBloomHKernel_CL(
+extern "C" void RunDomeLensBloomHKernel_CL(
     void* p_CmdQ, int W, int H, float radius,
     const float* highlight_in, float* h_out);
 
-extern "C" void RunDomeLensFisheyeBloomVKernel_CL(
+extern "C" void RunDomeLensBloomVKernel_CL(
     void* p_CmdQ, int W, int H, float radius,
     const float* bloom_h_in, const float* main_in, float* bloomed_out);
 
 // Spread kernels (CUDA)
-extern "C" void RunDomeLensFisheyeSpreadHKernel(
+extern "C" void RunDomeLensSpreadHKernel(
     void* p_Stream, int W, int H, float radius,
     const float* bloomed_in, float* spread_h_out);
 
-extern "C" void RunDomeLensFisheyeSpreadVKernel(
+extern "C" void RunDomeLensSpreadVKernel(
     void* p_Stream, int W, int H, float radius, float vrad, float edgeSpread,
     const float* spread_h_in, const float* bloomed_in, float* dst_out);
 
 // Spread kernels (OpenCL)
-extern "C" void RunDomeLensFisheyeSpreadHKernel_CL(
+extern "C" void RunDomeLensSpreadHKernel_CL(
     void* p_CmdQ, int W, int H, float radius,
     const float* bloomed_in, float* spread_h_out);
 
-extern "C" void RunDomeLensFisheyeSpreadVKernel_CL(
+extern "C" void RunDomeLensSpreadVKernel_CL(
     void* p_CmdQ, int W, int H, float radius, float vrad, float edgeSpread,
     const float* spread_h_in, const float* bloomed_in, float* dst_out);
 
