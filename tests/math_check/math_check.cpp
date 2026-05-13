@@ -118,13 +118,14 @@ int main() {
     check("bloom_threshold_softknee(1.5, 0.7, 0.5) above",
           bloom_threshold_softknee(1.5f, 0.7f, 0.5f), 0.8f, 1e-4f);
 
-    // sphere_project: hemisphere-height refraction. r' = r * (1 + s * (1 - sqrt(1-r^2))), capped at 2.5.
+    // sphere_project: Fusion v1.13 Taylor 5th-order polynomial, capped at 1.0.
+    // r' = r + s * (0.5708*r - 0.6460*r^3 + 0.0797*r^5), clamped to [0, 1].
     check("sphere_project center r=0 -> 0",            sphere_project(0.0f, 1.0f), 0.0f, 1e-6f);
     check("sphere_project r=1 strength=1 identity",    sphere_project(1.0f, 1.0f), 1.0f, 1e-6f);
-    check("sphere_project r=0.5 strength=1",           sphere_project(0.5f, 1.0f), 0.5f * (1.0f + 1.0f * (1.0f - sqrtf(0.75f))), 1e-5f);
+    check("sphere_project r=0.5 strength=1",           sphere_project(0.5f, 1.0f), 0.5f + 1.0f * (0.5708f*0.5f - 0.6460f*0.125f + 0.0797f*0.03125f), 1e-5f);
     check("sphere_project r=0.5 strength=0 identity",  sphere_project(0.5f, 0.0f), 0.5f, 1e-6f);
-    check("sphere_project r=0.9 strength=1 edge push", sphere_project(0.9f, 1.0f), 0.9f * (1.0f + 1.0f * (1.0f - sqrtf(0.19f))), 1e-5f);
-    check("sphere_project r=0.99 strength=3 uncapped", sphere_project(0.99f, 3.0f), 0.99f * (1.0f + 3.0f * (1.0f - sqrtf(0.0199f))), 1e-5f);
+    check("sphere_project r=0.9 strength=1",           sphere_project(0.9f, 1.0f), 0.9f + 1.0f * (0.5708f*0.9f - 0.6460f*0.729f + 0.0797f*0.59049f), 1e-5f);
+    check("sphere_project r=0.99 strength=3 capped 1", sphere_project(0.99f, 3.0f), 1.0f, 1e-5f);
 
     if (g_failures == 0) {
         std::printf("\nAll math checks passed.\n");

@@ -187,11 +187,11 @@ void DomeLensSphereFactory::describeInContext(OFX::ImageEffectDescriptor& p_Desc
     {
         OFX::DoubleParamDescriptor* p = p_Desc.defineDoubleParam(kParamSphereStrength);
         p->setLabels("Sphere Strength", "Sphere Strength", "Sphere Strength");
-        p->setHint("Glass-ball refraction strength. 0 = no refraction, 1.0 = natural glass, 2-3 = exaggerated VFX wrap.");
+        p->setHint("Glass-ball refraction strength. 0 = no refraction, 1.0 = classic glass ball, 1.5 = exaggerated.");
         p->setDefault(1.0);
-        p->setRange(0.0, 3.0);
-        p->setDisplayRange(0.0, 3.0);
-        p->setIncrement(0.05);
+        p->setRange(0.0, 1.5);
+        p->setDisplayRange(0.0, 1.5);
+        p->setIncrement(0.01);
         lensPage->addChild(*p);
     }
 

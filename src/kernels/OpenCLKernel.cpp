@@ -27,8 +27,10 @@ inline float fisheye_project(float radial, float fov) {
 inline float sphere_project(float radial, float strength) {
     if (radial <= 0.0f) return 0.0f;
     if (radial >= 1.0f) return radial;
-    float h = sqrt(1.0f - radial * radial);
-    return radial * (1.0f + strength * (1.0f - h));
+    float r3 = radial * radial * radial;
+    float r5 = r3 * radial * radial;
+    float proj = radial + strength * (0.5708f * radial - 0.6460f * r3 + 0.0797f * r5);
+    return fmin(proj, 1.0f);
 }
 
 inline float compute_band_gate(float radial, float ew) {
@@ -192,21 +194,18 @@ __kernel void DomeLensMainKernel(
             float projR = (projectionMode == 0)
                 ? fisheye_project(radial, projAmount)
                 : sphere_project(radial, projAmount);
-            // Cap projR so samples stay within the short-side square of the source.
-            float projR_max = 1.0f / max(vrad, 0.001f);
-            projR = min(projR, projR_max);
             float bandT = compute_band_gate(radial, ew);
             float refrR = projR + bandT * er * 0.05f;
             float rOff = -bandT * ed * 0.01f;
             float bOff = +bandT * ed * 0.01f;
 
             float cosT = cos(theta), sinT = sin(theta);
-            float sxR = (0.5f + (refrR + rOff) * vrad * 0.99f * cosT / (2.f * s1)) * (float)W;
-            float syR = (0.5f + (refrR + rOff) * vrad * 0.99f * sinT / (2.f * s2)) * (float)H;
-            float sxG = (0.5f + refrR          * vrad * 0.99f * cosT / (2.f * s1)) * (float)W;
-            float syG = (0.5f + refrR          * vrad * 0.99f * sinT / (2.f * s2)) * (float)H;
-            float sxB = (0.5f + (refrR + bOff) * vrad * 0.99f * cosT / (2.f * s1)) * (float)W;
-            float syB = (0.5f + (refrR + bOff) * vrad * 0.99f * sinT / (2.f * s2)) * (float)H;
+            float sxR = (0.5f + (refrR + rOff) * 0.99f * cosT / (2.f * s1)) * (float)W;
+            float syR = (0.5f + (refrR + rOff) * 0.99f * sinT / (2.f * s2)) * (float)H;
+            float sxG = (0.5f + refrR          * 0.99f * cosT / (2.f * s1)) * (float)W;
+            float syG = (0.5f + refrR          * 0.99f * sinT / (2.f * s2)) * (float)H;
+            float sxB = (0.5f + (refrR + bOff) * 0.99f * cosT / (2.f * s1)) * (float)W;
+            float syB = (0.5f + (refrR + bOff) * 0.99f * sinT / (2.f * s2)) * (float)H;
 
             float rCenter = sample_channel(input, W, H, sxR, syR, 0, samplingMode);
             float gCenter = sample_channel(input, W, H, sxG, syG, 1, samplingMode);

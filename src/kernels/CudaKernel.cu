@@ -39,11 +39,6 @@ __global__ void DomeLensMainKernel(
             float projR = (projectionMode == 0)
                 ? fisheye_project(radial, projAmount)
                 : sphere_project(radial, projAmount);
-            // Cap projR so samples stay within the short-side square of the source.
-            // 1/vrad is the radial position of the short-side frame edge in our
-            // coord system, so refrR beyond this would sample outside the frame.
-            float projR_max = 1.0f / fmaxf(vrad, 0.001f);
-            projR = fminf(projR, projR_max);
             float bandT = compute_band_gate(radial, ew);
             float refrR = projR + bandT * er * 0.05f;
 
@@ -52,12 +47,12 @@ __global__ void DomeLensMainKernel(
 
             // 3-tap spectral CA + optional 3x3 box blur weighted by edge band gate.
             float cosT = cosf(theta), sinT = sinf(theta);
-            float sxR = (0.5f + (refrR + rOff) * vrad * 0.99f * cosT / (2.f * s1)) * (float)W;
-            float syR = (0.5f + (refrR + rOff) * vrad * 0.99f * sinT / (2.f * s2)) * (float)H;
-            float sxG = (0.5f + refrR          * vrad * 0.99f * cosT / (2.f * s1)) * (float)W;
-            float syG = (0.5f + refrR          * vrad * 0.99f * sinT / (2.f * s2)) * (float)H;
-            float sxB = (0.5f + (refrR + bOff) * vrad * 0.99f * cosT / (2.f * s1)) * (float)W;
-            float syB = (0.5f + (refrR + bOff) * vrad * 0.99f * sinT / (2.f * s2)) * (float)H;
+            float sxR = (0.5f + (refrR + rOff) * 0.99f * cosT / (2.f * s1)) * (float)W;
+            float syR = (0.5f + (refrR + rOff) * 0.99f * sinT / (2.f * s2)) * (float)H;
+            float sxG = (0.5f + refrR          * 0.99f * cosT / (2.f * s1)) * (float)W;
+            float syG = (0.5f + refrR          * 0.99f * sinT / (2.f * s2)) * (float)H;
+            float sxB = (0.5f + (refrR + bOff) * 0.99f * cosT / (2.f * s1)) * (float)W;
+            float syB = (0.5f + (refrR + bOff) * 0.99f * sinT / (2.f * s2)) * (float)H;
 
             float rCenter = sample_channel(input, W, H, sxR, syR, 0, samplingMode);
             float gCenter = sample_channel(input, W, H, sxG, syG, 1, samplingMode);
