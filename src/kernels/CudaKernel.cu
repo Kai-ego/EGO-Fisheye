@@ -3,7 +3,7 @@
 
 __global__ void DomeLensFisheyeKernel(
     int W, int H,
-    float fov, float vrad, float peep,
+    float fov, float vrad,
     float ew, float es, float er, float ed,
     int samplingMode, int superSample,
     const float* input, float* output)
@@ -33,7 +33,7 @@ __global__ void DomeLensFisheyeKernel(
             float radial = compute_radial(u, v, s1, s2, vrad);
             float theta  = compute_theta(u, v);
 
-            float projR = fisheye_project(radial, fov, peep);
+            float projR = fisheye_project(radial, fov);
             float bandT = compute_band_gate(radial, ew);
             float refrR = projR + bandT * er * 0.05f;
 
@@ -67,7 +67,7 @@ __global__ void DomeLensFisheyeKernel(
 
 extern "C" void RunDomeLensFisheyeCudaKernel(
     void* p_Stream, int W, int H,
-    float fov, float vrad, float peep,
+    float fov, float vrad,
     float ew, float es, float er, float ed,
     int samplingMode, int superSample,
     const float* input, float* output)
@@ -77,6 +77,6 @@ extern "C" void RunDomeLensFisheyeCudaKernel(
                 (H + threads.y - 1) / threads.y, 1);
     cudaStream_t stream = static_cast<cudaStream_t>(p_Stream);
     DomeLensFisheyeKernel<<<blocks, threads, 0, stream>>>(
-        W, H, fov, vrad, peep, ew, es, er, ed,
+        W, H, fov, vrad, ew, es, er, ed,
         samplingMode, superSample, input, output);
 }

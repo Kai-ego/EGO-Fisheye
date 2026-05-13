@@ -15,8 +15,9 @@ inline float compute_theta(float u, float v) {
     return atan2(v - 0.5f, u - 0.5f);
 }
 
-inline float fisheye_project(float radial, float fov, float peephole) {
+inline float fisheye_project(float radial, float fov) {
     if (radial <= 0.0f) return 0.0f;
+    float peephole = 0.0f;
     float p = max(peephole, 0.0f);
     float exponent = 1.0f + (fov*fov/8100.0f - 1.0f) * pow(radial, p * 8.0f);
     return pow(radial, exponent);
@@ -132,7 +133,7 @@ inline float sample_channel(__global const float* img, int W, int H,
 
 __kernel void DomeLensFisheyeKernel(
     int W, int H,
-    float fov, float vrad, float peep,
+    float fov, float vrad,
     float ew, float es, float er, float ed,
     int samplingMode, int superSample,
     __global const float* input, __global float* output)
@@ -161,7 +162,7 @@ __kernel void DomeLensFisheyeKernel(
             float radial = compute_radial(u, v, s1, s2, vrad);
             float theta  = compute_theta(u, v);
 
-            float projR = fisheye_project(radial, fov, peep);
+            float projR = fisheye_project(radial, fov);
             float bandT = compute_band_gate(radial, ew);
             float refrR = projR + bandT * er * 0.05f;
             float rOff = -bandT * ed * 0.01f;
@@ -215,7 +216,7 @@ static bool checkErr(cl_int err, const char* op) {
 
 extern "C" void RunDomeLensFisheyeOpenCLKernel(
     void* p_CmdQ, int W, int H,
-    float fov, float vrad, float peep,
+    float fov, float vrad,
     float ew, float es, float er, float ed,
     int samplingMode, int superSample,
     const float* input, float* output)
@@ -258,7 +259,6 @@ extern "C" void RunDomeLensFisheyeOpenCLKernel(
     err |= clSetKernelArg(kernel, argIdx++, sizeof(int),   &H);
     err |= clSetKernelArg(kernel, argIdx++, sizeof(float), &fov);
     err |= clSetKernelArg(kernel, argIdx++, sizeof(float), &vrad);
-    err |= clSetKernelArg(kernel, argIdx++, sizeof(float), &peep);
     err |= clSetKernelArg(kernel, argIdx++, sizeof(float), &ew);
     err |= clSetKernelArg(kernel, argIdx++, sizeof(float), &es);
     err |= clSetKernelArg(kernel, argIdx++, sizeof(float), &er);

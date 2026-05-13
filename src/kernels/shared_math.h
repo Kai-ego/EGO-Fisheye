@@ -27,6 +27,11 @@ DLF_DEV_HOST float fisheye_project(float radial, float fov, float peephole) {
     return powf(radial, exponent);
 }
 
+// Convenience overload: no peephole (v1.1+ removed Center Compensation).
+DLF_DEV_HOST float fisheye_project(float radial, float fov) {
+    return fisheye_project(radial, fov, 0.0f);
+}
+
 DLF_DEV_HOST float compute_band_gate(float radial, float edgeWidth) {
     float w = fmaxf(edgeWidth, 0.001f);
     float t = (radial + w - 1.0f) / w;

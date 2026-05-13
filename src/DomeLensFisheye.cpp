@@ -13,14 +13,14 @@
 
 extern "C" void RunDomeLensFisheyeCudaKernel(
     void* p_Stream, int W, int H,
-    float fov, float vrad, float peep,
+    float fov, float vrad,
     float ew, float es, float er, float ed,
     int samplingMode, int superSample,
     const float* input, float* output);
 
 extern "C" void RunDomeLensFisheyeOpenCLKernel(
     void* p_CmdQ, int W, int H,
-    float fov, float vrad, float peep,
+    float fov, float vrad,
     float ew, float es, float er, float ed,
     int samplingMode, int superSample,
     const float* input, float* output);
@@ -30,7 +30,7 @@ extern "C" void RunDomeLensFisheyeOpenCLKernel(
 #define kPluginDescription "Fisheye lens distortion with edge refraction, spectral chromatic aberration, and Lanczos4 sampling."
 #define kPluginIdentifier  "com.vibecoding.domelens.fisheye"
 #define kPluginVersionMajor 1
-#define kPluginVersionMinor 0
+#define kPluginVersionMinor 1
 
 #define kSupportsTiles false
 #define kSupportsMultiResolution false
@@ -39,11 +39,15 @@ extern "C" void RunDomeLensFisheyeOpenCLKernel(
 // Parameter IDs (stable, used by Resolve to identify keyframes/automation)
 #define kParamFov            "fov"
 #define kParamViewRadius     "viewRadius"
-#define kParamPeephole       "peephole"
 #define kParamEdgeWidth      "edgeWidth"
 #define kParamEdgeSoftness   "edgeSoftness"
 #define kParamEdgeRefraction "edgeRefraction"
 #define kParamEdgeDispersion "edgeDispersion"
+#define kParamEdgeBlur        "edgeBlur"
+#define kParamEdgeSpread      "edgeSpread"
+#define kParamSpreadRadius    "spreadRadius"
+#define kParamEdgeHighlight   "edgeHighlight"
+#define kParamBloomThreshold  "bloomThreshold"
 #define kParamSamplingMode   "samplingMode"
 #define kParamSuperSample    "superSample"
 
@@ -59,32 +63,40 @@ public:
     virtual void multiThreadProcessImages(OfxRectI p_ProcWindow) override;
 
     void setSrcImg(OFX::Image* p_SrcImg);
-    void setParams(float fov, float viewRadius, float peephole,
+    void setParams(float fov, float viewRadius,
                    float edgeWidth, float edgeSoft, float edgeRefr, float edgeDisp,
+                   float edgeBlur, float edgeSpread, float spreadRadius,
+                   float edgeHighlight, float bloomThreshold,
                    int samplingMode, int superSample);
 
 private:
     OFX::Image* _srcImg;
-    float _fov, _vrad, _peep;
+    float _fov, _vrad;
     float _ew, _es, _er, _ed;
+    float _eblur, _espread, _sradius, _ehl, _bthresh;
     int   _samplingMode, _superSample;
 };
 
 DomeLensFisheyeProcessor::DomeLensFisheyeProcessor(OFX::ImageEffect& p_Instance)
     : OFX::ImageProcessor(p_Instance), _srcImg(nullptr),
-      _fov(170.f), _vrad(0.85f), _peep(0.f),
+      _fov(170.f), _vrad(0.85f),
       _ew(0.05f), _es(0.02f), _er(0.3f), _ed(1.f),
+      _eblur(0.3f), _espread(0.0f), _sradius(15.f), _ehl(0.3f), _bthresh(0.7f),
       _samplingMode(2), _superSample(0)
 {}
 
 void DomeLensFisheyeProcessor::setSrcImg(OFX::Image* p_SrcImg) { _srcImg = p_SrcImg; }
 
-void DomeLensFisheyeProcessor::setParams(float fov, float viewRadius, float peephole,
+void DomeLensFisheyeProcessor::setParams(float fov, float viewRadius,
                                          float edgeWidth, float edgeSoft, float edgeRefr, float edgeDisp,
+                                         float edgeBlur, float edgeSpread, float spreadRadius,
+                                         float edgeHighlight, float bloomThreshold,
                                          int samplingMode, int superSample)
 {
-    _fov = fov; _vrad = viewRadius; _peep = peephole;
+    _fov = fov; _vrad = viewRadius;
     _ew = edgeWidth; _es = edgeSoft; _er = edgeRefr; _ed = edgeDisp;
+    _eblur = edgeBlur; _espread = edgeSpread; _sradius = spreadRadius;
+    _ehl = edgeHighlight; _bthresh = bloomThreshold;
     _samplingMode = samplingMode; _superSample = superSample;
 }
 
@@ -123,7 +135,7 @@ void DomeLensFisheyeProcessor::multiThreadProcessImages(OfxRectI p_ProcWindow)
                     float radial = compute_radial(u, v, s1, s2, _vrad);
                     float theta  = compute_theta(u, v);
 
-                    float projR = fisheye_project(radial, _fov, _peep);
+                    float projR = fisheye_project(radial, _fov);
                     float bandT = compute_band_gate(radial, _ew);
                     float refrR = projR + bandT * _er * 0.05f;
 
@@ -172,7 +184,7 @@ void DomeLensFisheyeProcessor::processImagesCUDA()
 
     RunDomeLensFisheyeCudaKernel(
         _pCudaStream, W, H,
-        _fov, _vrad, _peep, _ew, _es, _er, _ed,
+        _fov, _vrad, _ew, _es, _er, _ed,
         _samplingMode, _superSample,
         in, out);
 }
@@ -188,7 +200,7 @@ void DomeLensFisheyeProcessor::processImagesOpenCL()
 
     RunDomeLensFisheyeOpenCLKernel(
         _pOpenCLCmdQ, W, H,
-        _fov, _vrad, _peep, _ew, _es, _er, _ed,
+        _fov, _vrad, _ew, _es, _er, _ed,
         _samplingMode, _superSample,
         in, out);
 }
@@ -208,11 +220,15 @@ private:
     OFX::Clip* _srcClip;
     OFX::DoubleParam* _fov;
     OFX::DoubleParam* _viewRadius;
-    OFX::DoubleParam* _peephole;
     OFX::DoubleParam* _edgeWidth;
     OFX::DoubleParam* _edgeSoft;
     OFX::DoubleParam* _edgeRefr;
     OFX::DoubleParam* _edgeDisp;
+    OFX::DoubleParam* _edgeBlur;
+    OFX::DoubleParam* _edgeSpread;
+    OFX::DoubleParam* _spreadRadius;
+    OFX::DoubleParam* _edgeHighlight;
+    OFX::DoubleParam* _bloomThreshold;
     OFX::ChoiceParam* _samplingMode;
     OFX::ChoiceParam* _superSample;
 };
@@ -225,11 +241,15 @@ DomeLensFisheyePlugin::DomeLensFisheyePlugin(OfxImageEffectHandle p_Handle)
 
     _fov         = fetchDoubleParam(kParamFov);
     _viewRadius  = fetchDoubleParam(kParamViewRadius);
-    _peephole    = fetchDoubleParam(kParamPeephole);
     _edgeWidth   = fetchDoubleParam(kParamEdgeWidth);
     _edgeSoft    = fetchDoubleParam(kParamEdgeSoftness);
     _edgeRefr    = fetchDoubleParam(kParamEdgeRefraction);
     _edgeDisp    = fetchDoubleParam(kParamEdgeDispersion);
+    _edgeBlur        = fetchDoubleParam(kParamEdgeBlur);
+    _edgeSpread      = fetchDoubleParam(kParamEdgeSpread);
+    _spreadRadius    = fetchDoubleParam(kParamSpreadRadius);
+    _edgeHighlight   = fetchDoubleParam(kParamEdgeHighlight);
+    _bloomThreshold  = fetchDoubleParam(kParamBloomThreshold);
     _samplingMode = fetchChoiceParam(kParamSamplingMode);
     _superSample  = fetchChoiceParam(kParamSuperSample);
 }
@@ -250,22 +270,29 @@ void DomeLensFisheyePlugin::setupAndProcess(DomeLensFisheyeProcessor& p_Proc,
     std::unique_ptr<OFX::Image> dst(_dstClip->fetchImage(p_Args.time));
     std::unique_ptr<OFX::Image> src(_srcClip->fetchImage(p_Args.time));
 
-    double fov, vrad, peep, ew, es, er, ed;
+    double fov, vrad, ew, es, er, ed;
+    double eblur, espread, sradius, ehl, bthresh;
     _fov->getValueAtTime(p_Args.time, fov);
     _viewRadius->getValueAtTime(p_Args.time, vrad);
-    _peephole->getValueAtTime(p_Args.time, peep);
     _edgeWidth->getValueAtTime(p_Args.time, ew);
     _edgeSoft->getValueAtTime(p_Args.time, es);
     _edgeRefr->getValueAtTime(p_Args.time, er);
     _edgeDisp->getValueAtTime(p_Args.time, ed);
+    _edgeBlur->getValueAtTime(p_Args.time, eblur);
+    _edgeSpread->getValueAtTime(p_Args.time, espread);
+    _spreadRadius->getValueAtTime(p_Args.time, sradius);
+    _edgeHighlight->getValueAtTime(p_Args.time, ehl);
+    _bloomThreshold->getValueAtTime(p_Args.time, bthresh);
 
     int samplingMode = 0;
     int superSample  = 0;
     _samplingMode->getValueAtTime(p_Args.time, samplingMode);
     _superSample->getValueAtTime(p_Args.time, superSample);
 
-    p_Proc.setParams((float)fov, (float)vrad, (float)peep,
+    p_Proc.setParams((float)fov, (float)vrad,
                      (float)ew, (float)es, (float)er, (float)ed,
+                     (float)eblur, (float)espread, (float)sradius,
+                     (float)ehl, (float)bthresh,
                      samplingMode, superSample);
     p_Proc.setDstImg(dst.get());
     p_Proc.setSrcImg(src.get());
@@ -349,17 +376,6 @@ void DomeLensFisheyeFactory::describeInContext(OFX::ImageEffectDescriptor& p_Des
         p->setIncrement(0.01);
         lensPage->addChild(*p);
     }
-    {
-        OFX::DoubleParamDescriptor* p = p_Desc.defineDoubleParam(kParamPeephole);
-        p->setLabels("Center Compensation", "Center Compensation", "Center Compensation");
-        p->setHint("Flattens distortion at the centre of the lens.");
-        p->setDefault(0.0);
-        p->setRange(0.0, 1.0);
-        p->setDisplayRange(0.0, 1.0);
-        p->setIncrement(0.01);
-        lensPage->addChild(*p);
-    }
-
     // ---- Page: Edge ----
     OFX::PageParamDescriptor* edgePage = p_Desc.definePageParam("Edge");
     {
@@ -401,6 +417,59 @@ void DomeLensFisheyeFactory::describeInContext(OFX::ImageEffectDescriptor& p_Des
         p->setDisplayRange(0.0, 2.0);
         p->setIncrement(0.01);
         edgePage->addChild(*p);
+    }
+    {
+        OFX::DoubleParamDescriptor* p = p_Desc.defineDoubleParam(kParamEdgeBlur);
+        p->setLabels("Edge Blur", "Edge Blur", "Edge Blur");
+        p->setHint("Softens pixels in the edge band. Higher values increase the blur radius proportionally to the band gate.");
+        p->setDefault(0.30);
+        p->setRange(0.0, 4.0);
+        p->setDisplayRange(0.0, 4.0);
+        p->setIncrement(0.05);
+        edgePage->addChild(*p);
+    }
+    {
+        OFX::DoubleParamDescriptor* p = p_Desc.defineDoubleParam(kParamEdgeSpread);
+        p->setLabels("Edge Spread", "Edge Spread", "Edge Spread");
+        p->setHint("Strength of the halo spreading outside the sphere. 0 = off.");
+        p->setDefault(0.0);
+        p->setRange(0.0, 1.0);
+        p->setDisplayRange(0.0, 1.0);
+        p->setIncrement(0.01);
+        edgePage->addChild(*p);
+    }
+    {
+        OFX::DoubleParamDescriptor* p = p_Desc.defineDoubleParam(kParamSpreadRadius);
+        p->setLabels("Spread Radius", "Spread Radius", "Spread Radius");
+        p->setHint("Gaussian blur radius in pixels for the spread halo.");
+        p->setDefault(15.0);
+        p->setRange(0.0, 50.0);
+        p->setDisplayRange(0.0, 50.0);
+        p->setIncrement(1.0);
+        edgePage->addChild(*p);
+    }
+
+    // ---- Page: Glow ----
+    OFX::PageParamDescriptor* glowPage = p_Desc.definePageParam("Glow");
+    {
+        OFX::DoubleParamDescriptor* p = p_Desc.defineDoubleParam(kParamEdgeHighlight);
+        p->setLabels("Edge Highlight", "Edge Highlight", "Edge Highlight");
+        p->setHint("Strength of the bloom glow on bright pixels near the sphere edge.");
+        p->setDefault(0.30);
+        p->setRange(0.0, 2.0);
+        p->setDisplayRange(0.0, 2.0);
+        p->setIncrement(0.05);
+        glowPage->addChild(*p);
+    }
+    {
+        OFX::DoubleParamDescriptor* p = p_Desc.defineDoubleParam(kParamBloomThreshold);
+        p->setLabels("Bloom Threshold", "Bloom Threshold", "Bloom Threshold");
+        p->setHint("Luma threshold above which pixels contribute to the bloom. Uses soft knee to avoid flicker.");
+        p->setDefault(0.70);
+        p->setRange(0.0, 1.0);
+        p->setDisplayRange(0.0, 1.0);
+        p->setIncrement(0.01);
+        glowPage->addChild(*p);
     }
 
     // ---- Page: Quality ----
