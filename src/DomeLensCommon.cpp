@@ -317,12 +317,12 @@ void DomeLensProcessor::cpuMainPass(OfxRectI win, int W, int H, float s1, float 
                     float bOff = +bandT * _ed * 0.01f;
 
                     float cosT = cosf(theta), sinT = sinf(theta);
-                    float sxR = (0.5f + (refrR + rOff) * 0.495f * cosT / (2.0f * s1)) * (float)W;
-                    float syR = (0.5f + (refrR + rOff) * 0.495f * sinT / (2.0f * s2)) * (float)H;
-                    float sxG = (0.5f + refrR          * 0.495f * cosT / (2.0f * s1)) * (float)W;
-                    float syG = (0.5f + refrR          * 0.495f * sinT / (2.0f * s2)) * (float)H;
-                    float sxB = (0.5f + (refrR + bOff) * 0.495f * cosT / (2.0f * s1)) * (float)W;
-                    float syB = (0.5f + (refrR + bOff) * 0.495f * sinT / (2.0f * s2)) * (float)H;
+                    float sxR = (0.5f + (refrR + rOff) * _vrad * 0.99f * cosT / (2.0f * s1)) * (float)W;
+                    float syR = (0.5f + (refrR + rOff) * _vrad * 0.99f * sinT / (2.0f * s2)) * (float)H;
+                    float sxG = (0.5f + refrR          * _vrad * 0.99f * cosT / (2.0f * s1)) * (float)W;
+                    float syG = (0.5f + refrR          * _vrad * 0.99f * sinT / (2.0f * s2)) * (float)H;
+                    float sxB = (0.5f + (refrR + bOff) * _vrad * 0.99f * cosT / (2.0f * s1)) * (float)W;
+                    float syB = (0.5f + (refrR + bOff) * _vrad * 0.99f * sinT / (2.0f * s2)) * (float)H;
 
                     float r = sample_channel(src, W, H, sxR, syR, 0, _samplingMode);
                     float g = sample_channel(src, W, H, sxG, syG, 1, _samplingMode);
@@ -353,29 +353,19 @@ void DomeLensProcessor::cpuMainPass(OfxRectI win, int W, int H, float s1, float 
             }
 
             float inv = (samples > 0) ? 1.0f / (float)samples : 0.0f;
-            R *= inv; G *= inv; B *= inv;
-            float A_sphere = A * inv;
+            R *= inv; G *= inv; B *= inv; A *= inv;
 
-            // Porter-Duff "over": refracted (premult by A_sphere) over original input.
-            // Outside sphere (A_sphere=0) -> original pixel passes through; inside (=1)
-            // -> full refraction; edge -> smooth lerp.
-            size_t inIdx = ((size_t)y * W + (size_t)x) * 4;
-            float origR = src[inIdx + 0];
-            float origG = src[inIdx + 1];
-            float origB = src[inIdx + 2];
-            float origA = src[inIdx + 3];
-            float invSphere = 1.0f - A_sphere;
-            dstRow[0] = R * A_sphere + invSphere * origR;
-            dstRow[1] = G * A_sphere + invSphere * origG;
-            dstRow[2] = B * A_sphere + invSphere * origB;
-            dstRow[3] = A_sphere   + invSphere * origA;
+            // Pre-mult RGBA output. Outside sphere A=0 -> transparent.
+            dstRow[0] = R * A;
+            dstRow[1] = G * A;
+            dstRow[2] = B * A;
+            dstRow[3] = A;
             dstRow += 4;
 
             // Highlight extraction (only if requested).
-            // luma *= A_sphere so only sphere pixels contribute; bloom stays sphere-local
-            // even though the main output is now composited over original.
+            // luma *= A so only sphere pixels contribute.
             if (hl_out != nullptr) {
-                float luma = (0.299f * R + 0.587f * G + 0.114f * B) * A_sphere;
+                float luma = (0.299f * R + 0.587f * G + 0.114f * B) * A;
                 float soft = bloom_threshold_softknee(luma, _bthresh, 0.5f);
                 float edgeMask = compute_band_gate(radial_center, _ew);
                 float hl = soft * edgeMask * edgeMask * _ehl;

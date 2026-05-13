@@ -199,12 +199,12 @@ __kernel void DomeLensMainKernel(
             float bOff = +bandT * ed * 0.01f;
 
             float cosT = cos(theta), sinT = sin(theta);
-            float sxR = (0.5f + (refrR + rOff) * 0.495f * cosT / (2.f * s1)) * (float)W;
-            float syR = (0.5f + (refrR + rOff) * 0.495f * sinT / (2.f * s2)) * (float)H;
-            float sxG = (0.5f + refrR          * 0.495f * cosT / (2.f * s1)) * (float)W;
-            float syG = (0.5f + refrR          * 0.495f * sinT / (2.f * s2)) * (float)H;
-            float sxB = (0.5f + (refrR + bOff) * 0.495f * cosT / (2.f * s1)) * (float)W;
-            float syB = (0.5f + (refrR + bOff) * 0.495f * sinT / (2.f * s2)) * (float)H;
+            float sxR = (0.5f + (refrR + rOff) * vrad * 0.99f * cosT / (2.f * s1)) * (float)W;
+            float syR = (0.5f + (refrR + rOff) * vrad * 0.99f * sinT / (2.f * s2)) * (float)H;
+            float sxG = (0.5f + refrR          * vrad * 0.99f * cosT / (2.f * s1)) * (float)W;
+            float syG = (0.5f + refrR          * vrad * 0.99f * sinT / (2.f * s2)) * (float)H;
+            float sxB = (0.5f + (refrR + bOff) * vrad * 0.99f * cosT / (2.f * s1)) * (float)W;
+            float syB = (0.5f + (refrR + bOff) * vrad * 0.99f * sinT / (2.f * s2)) * (float)H;
 
             float rCenter = sample_channel(input, W, H, sxR, syR, 0, samplingMode);
             float gCenter = sample_channel(input, W, H, sxG, syG, 1, samplingMode);
@@ -237,24 +237,17 @@ __kernel void DomeLensMainKernel(
     }
 
     float inv = 1.0f / (float)samples;
-    R *= inv; G *= inv; B *= inv;
-    float A_sphere = A * inv;
+    R *= inv; G *= inv; B *= inv; A *= inv;
 
-    // Porter-Duff "over": refracted (premult by A_sphere) over original input
-    // (input is already premultiplied). Outside sphere -> original pixel passes through.
+    // Pre-mult RGBA output. Outside sphere A=0 -> transparent.
     int outIdx = (y * W + x) * 4;
-    float origR = input[outIdx + 0];
-    float origG = input[outIdx + 1];
-    float origB = input[outIdx + 2];
-    float origA = input[outIdx + 3];
-    float invSphere = 1.0f - A_sphere;
-    output[outIdx + 0] = R * A_sphere + invSphere * origR;
-    output[outIdx + 1] = G * A_sphere + invSphere * origG;
-    output[outIdx + 2] = B * A_sphere + invSphere * origB;
-    output[outIdx + 3] = A_sphere   + invSphere * origA;
+    output[outIdx + 0] = R * A;
+    output[outIdx + 1] = G * A;
+    output[outIdx + 2] = B * A;
+    output[outIdx + 3] = A;
 
-    // luma *= A_sphere so outside-sphere pixels (A_sphere=0) contribute zero highlight.
-    float luma = (0.299f * R + 0.587f * G + 0.114f * B) * A_sphere;
+    // luma *= A so outside-sphere pixels (A=0) contribute zero highlight.
+    float luma = (0.299f * R + 0.587f * G + 0.114f * B) * A;
     float soft = bloom_threshold_softknee(luma, bloomThreshold, 0.5f);
     float u_center = ((float)x + 0.5f) / (float)W;
     float v_center = ((float)y + 0.5f) / (float)H;
