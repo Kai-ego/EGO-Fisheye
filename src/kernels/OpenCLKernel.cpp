@@ -292,6 +292,81 @@ __kernel void DomeLensFisheyeBloomVKernel(
     bloomed_out[idx + 2] = main_in[idx + 2] + bloom_v;
     bloomed_out[idx + 3] = main_in[idx + 3];
 }
+
+__kernel void DomeLensFisheyeSpreadHKernel(
+    int W, int H, float radius,
+    __global const float* bloomed_in, __global float* spread_h_out)
+{
+    int x = get_global_id(0);
+    int y = get_global_id(1);
+    if (x >= W || y >= H) return;
+
+    int R = (int)ceil(radius);
+    float sigma = radius / 3.0f;
+    float sumR = 0.0f, sumG = 0.0f, sumB = 0.0f, sumA = 0.0f, wsum = 0.0f;
+    for (int i = -R; i <= R; ++i) {
+        int xx = x + i;
+        if (xx < 0 || xx >= W) continue;
+        float w = gaussian_weight((float)i, sigma);
+        int idx = (y * W + xx) * 4;
+        sumR += bloomed_in[idx + 0] * w;
+        sumG += bloomed_in[idx + 1] * w;
+        sumB += bloomed_in[idx + 2] * w;
+        sumA += bloomed_in[idx + 3] * w;
+        wsum += w;
+    }
+    float invW = (wsum > 1e-6f) ? 1.0f / wsum : 0.0f;
+    int oIdx = (y * W + x) * 4;
+    spread_h_out[oIdx + 0] = sumR * invW;
+    spread_h_out[oIdx + 1] = sumG * invW;
+    spread_h_out[oIdx + 2] = sumB * invW;
+    spread_h_out[oIdx + 3] = sumA * invW;
+}
+
+__kernel void DomeLensFisheyeSpreadVKernel(
+    int W, int H, float radius, float vrad, float edgeSpread,
+    __global const float* spread_h_in,
+    __global const float* bloomed_in,
+    __global float* dst_out)
+{
+    int x = get_global_id(0);
+    int y = get_global_id(1);
+    if (x >= W || y >= H) return;
+
+    int R = (int)ceil(radius);
+    float sigma = radius / 3.0f;
+    float sumR = 0.0f, sumG = 0.0f, sumB = 0.0f, sumA = 0.0f, wsum = 0.0f;
+    for (int j = -R; j <= R; ++j) {
+        int yy = y + j;
+        if (yy < 0 || yy >= H) continue;
+        float w = gaussian_weight((float)j, sigma);
+        int idx = (yy * W + x) * 4;
+        sumR += spread_h_in[idx + 0] * w;
+        sumG += spread_h_in[idx + 1] * w;
+        sumB += spread_h_in[idx + 2] * w;
+        sumA += spread_h_in[idx + 3] * w;
+        wsum += w;
+    }
+    float invW = (wsum > 1e-6f) ? 1.0f / wsum : 0.0f;
+    float spR = sumR * invW;
+    float spG = sumG * invW;
+    float spB = sumB * invW;
+    float spA = sumA * invW;
+
+    float s1 = max((float)W / (float)H, 1.0f);
+    float s2 = max((float)H / (float)W, 1.0f);
+    float u = ((float)x + 0.5f) / (float)W;
+    float v = ((float)y + 0.5f) / (float)H;
+    float radial = compute_radial(u, v, s1, s2, vrad);
+    float outerMask = (radial >= 1.0f) ? 1.0f : 0.0f;
+    float t = outerMask * edgeSpread;
+
+    int idx = (y * W + x) * 4;
+    dst_out[idx + 0] = bloomed_in[idx + 0] * (1.0f - t) + spR * t;
+    dst_out[idx + 1] = bloomed_in[idx + 1] * (1.0f - t) + spG * t;
+    dst_out[idx + 2] = bloomed_in[idx + 2] * (1.0f - t) + spB * t;
+    dst_out[idx + 3] = bloomed_in[idx + 3] * (1.0f - t) + spA * t;
+}
 )CLC";
 
 // v1.0 assumes Resolve serialises renders per cl_command_queue. The cached
@@ -305,6 +380,8 @@ namespace {
         cl_kernel  main_kernel;
         cl_kernel  bloom_h_kernel;
         cl_kernel  bloom_v_kernel;
+        cl_kernel  spread_h_kernel;
+        cl_kernel  spread_v_kernel;
     };
     std::map<cl_command_queue, KernelCache> g_cache;
     std::mutex g_cacheMutex;
@@ -355,8 +432,25 @@ static KernelCache* getOrBuildKernelCache(cl_command_queue cmdQ) {
         clReleaseProgram(prog);
         return nullptr;
     }
+    cl_kernel sh_k = clCreateKernel(prog, "DomeLensFisheyeSpreadHKernel", &err);
+    if (!checkErr(err, "clCreateKernel spread_h")) {
+        clReleaseKernel(bv_k);
+        clReleaseKernel(bh_k);
+        clReleaseKernel(main_k);
+        clReleaseProgram(prog);
+        return nullptr;
+    }
+    cl_kernel sv_k = clCreateKernel(prog, "DomeLensFisheyeSpreadVKernel", &err);
+    if (!checkErr(err, "clCreateKernel spread_v")) {
+        clReleaseKernel(sh_k);
+        clReleaseKernel(bv_k);
+        clReleaseKernel(bh_k);
+        clReleaseKernel(main_k);
+        clReleaseProgram(prog);
+        return nullptr;
+    }
 
-    KernelCache kc { prog, main_k, bh_k, bv_k };
+    KernelCache kc { prog, main_k, bh_k, bv_k, sh_k, sv_k };
     auto inserted = g_cache.emplace(cmdQ, kc);
     return &inserted.first->second;
 }
@@ -461,4 +555,64 @@ extern "C" void RunDomeLensFisheyeBloomVKernel_CL(
         ((size_t)H + local[1] - 1) / local[1] * local[1]
     };
     clEnqueueNDRangeKernel(cmdQ, kc->bloom_v_kernel, 2, nullptr, global, local, 0, nullptr, nullptr);
+}
+
+extern "C" void RunDomeLensFisheyeSpreadHKernel_CL(
+    void* p_CmdQ, int W, int H, float radius,
+    const float* bloomed_in, float* spread_h_out)
+{
+    cl_command_queue cmdQ = static_cast<cl_command_queue>(p_CmdQ);
+    KernelCache* kc = getOrBuildKernelCache(cmdQ);
+    if (!kc) return;
+
+    cl_mem inBuf  = (cl_mem)bloomed_in;
+    cl_mem outBuf = (cl_mem)spread_h_out;
+
+    cl_int err = 0;
+    int argIdx = 0;
+    err |= clSetKernelArg(kc->spread_h_kernel, argIdx++, sizeof(int),    &W);
+    err |= clSetKernelArg(kc->spread_h_kernel, argIdx++, sizeof(int),    &H);
+    err |= clSetKernelArg(kc->spread_h_kernel, argIdx++, sizeof(float),  &radius);
+    err |= clSetKernelArg(kc->spread_h_kernel, argIdx++, sizeof(cl_mem), &inBuf);
+    err |= clSetKernelArg(kc->spread_h_kernel, argIdx++, sizeof(cl_mem), &outBuf);
+    if (!checkErr(err, "clSetKernelArg spread_h")) return;
+
+    size_t local[2]  = { 16, 16 };
+    size_t global[2] = {
+        ((size_t)W + local[0] - 1) / local[0] * local[0],
+        ((size_t)H + local[1] - 1) / local[1] * local[1]
+    };
+    clEnqueueNDRangeKernel(cmdQ, kc->spread_h_kernel, 2, nullptr, global, local, 0, nullptr, nullptr);
+}
+
+extern "C" void RunDomeLensFisheyeSpreadVKernel_CL(
+    void* p_CmdQ, int W, int H, float radius, float vrad, float edgeSpread,
+    const float* spread_h_in, const float* bloomed_in, float* dst_out)
+{
+    cl_command_queue cmdQ = static_cast<cl_command_queue>(p_CmdQ);
+    KernelCache* kc = getOrBuildKernelCache(cmdQ);
+    if (!kc) return;
+
+    cl_mem shBuf  = (cl_mem)spread_h_in;
+    cl_mem bBuf   = (cl_mem)bloomed_in;
+    cl_mem outBuf = (cl_mem)dst_out;
+
+    cl_int err = 0;
+    int argIdx = 0;
+    err |= clSetKernelArg(kc->spread_v_kernel, argIdx++, sizeof(int),    &W);
+    err |= clSetKernelArg(kc->spread_v_kernel, argIdx++, sizeof(int),    &H);
+    err |= clSetKernelArg(kc->spread_v_kernel, argIdx++, sizeof(float),  &radius);
+    err |= clSetKernelArg(kc->spread_v_kernel, argIdx++, sizeof(float),  &vrad);
+    err |= clSetKernelArg(kc->spread_v_kernel, argIdx++, sizeof(float),  &edgeSpread);
+    err |= clSetKernelArg(kc->spread_v_kernel, argIdx++, sizeof(cl_mem), &shBuf);
+    err |= clSetKernelArg(kc->spread_v_kernel, argIdx++, sizeof(cl_mem), &bBuf);
+    err |= clSetKernelArg(kc->spread_v_kernel, argIdx++, sizeof(cl_mem), &outBuf);
+    if (!checkErr(err, "clSetKernelArg spread_v")) return;
+
+    size_t local[2]  = { 16, 16 };
+    size_t global[2] = {
+        ((size_t)W + local[0] - 1) / local[0] * local[0],
+        ((size_t)H + local[1] - 1) / local[1] * local[1]
+    };
+    clEnqueueNDRangeKernel(cmdQ, kc->spread_v_kernel, 2, nullptr, global, local, 0, nullptr, nullptr);
 }

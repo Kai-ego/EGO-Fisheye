@@ -193,3 +193,101 @@ extern "C" void RunDomeLensFisheyeBloomVKernel(
     DomeLensFisheyeBloomVKernel<<<blocks, threads, 0, stream>>>(
         W, H, radius, bloom_h_in, main_in, bloomed_out);
 }
+
+__global__ void DomeLensFisheyeSpreadHKernel(
+    int W, int H, float radius,
+    const float* bloomed_in, float* spread_h_out)
+{
+    int x = blockIdx.x * blockDim.x + threadIdx.x;
+    int y = blockIdx.y * blockDim.y + threadIdx.y;
+    if (x >= W || y >= H) return;
+
+    int R = (int)ceilf(radius);
+    float sigma = radius / 3.0f;
+    float sumR = 0.0f, sumG = 0.0f, sumB = 0.0f, sumA = 0.0f, wsum = 0.0f;
+    for (int i = -R; i <= R; ++i) {
+        int xx = x + i;
+        if (xx < 0 || xx >= W) continue;
+        float w = gaussian_weight((float)i, sigma);
+        size_t idx = ((size_t)y * W + xx) * 4;
+        sumR += bloomed_in[idx + 0] * w;
+        sumG += bloomed_in[idx + 1] * w;
+        sumB += bloomed_in[idx + 2] * w;
+        sumA += bloomed_in[idx + 3] * w;
+        wsum += w;
+    }
+    float invW = (wsum > 1e-6f) ? 1.0f / wsum : 0.0f;
+    size_t oIdx = ((size_t)y * W + x) * 4;
+    spread_h_out[oIdx + 0] = sumR * invW;
+    spread_h_out[oIdx + 1] = sumG * invW;
+    spread_h_out[oIdx + 2] = sumB * invW;
+    spread_h_out[oIdx + 3] = sumA * invW;
+}
+
+extern "C" void RunDomeLensFisheyeSpreadHKernel(
+    void* p_Stream, int W, int H, float radius,
+    const float* bloomed_in, float* spread_h_out)
+{
+    dim3 threads(16, 16, 1);
+    dim3 blocks((W + threads.x - 1) / threads.x,
+                (H + threads.y - 1) / threads.y, 1);
+    cudaStream_t stream = static_cast<cudaStream_t>(p_Stream);
+    DomeLensFisheyeSpreadHKernel<<<blocks, threads, 0, stream>>>(
+        W, H, radius, bloomed_in, spread_h_out);
+}
+
+__global__ void DomeLensFisheyeSpreadVKernel(
+    int W, int H, float radius, float vrad, float edgeSpread,
+    const float* spread_h_in, const float* bloomed_in, float* dst_out)
+{
+    int x = blockIdx.x * blockDim.x + threadIdx.x;
+    int y = blockIdx.y * blockDim.y + threadIdx.y;
+    if (x >= W || y >= H) return;
+
+    int R = (int)ceilf(radius);
+    float sigma = radius / 3.0f;
+    float sumR = 0.0f, sumG = 0.0f, sumB = 0.0f, sumA = 0.0f, wsum = 0.0f;
+    for (int j = -R; j <= R; ++j) {
+        int yy = y + j;
+        if (yy < 0 || yy >= H) continue;
+        float w = gaussian_weight((float)j, sigma);
+        size_t idx = ((size_t)yy * W + x) * 4;
+        sumR += spread_h_in[idx + 0] * w;
+        sumG += spread_h_in[idx + 1] * w;
+        sumB += spread_h_in[idx + 2] * w;
+        sumA += spread_h_in[idx + 3] * w;
+        wsum += w;
+    }
+    float invW = (wsum > 1e-6f) ? 1.0f / wsum : 0.0f;
+    float spR = sumR * invW;
+    float spG = sumG * invW;
+    float spB = sumB * invW;
+    float spA = sumA * invW;
+
+    // Re-derive sphere alpha for outer-mask composite.
+    float s1 = fmaxf((float)W / (float)H, 1.0f);
+    float s2 = fmaxf((float)H / (float)W, 1.0f);
+    float u = ((float)x + 0.5f) / (float)W;
+    float v = ((float)y + 0.5f) / (float)H;
+    float radial = compute_radial(u, v, s1, s2, vrad);
+    float outerMask = (radial >= 1.0f) ? 1.0f : 0.0f;
+    float t = outerMask * edgeSpread;
+
+    size_t idx = ((size_t)y * W + x) * 4;
+    dst_out[idx + 0] = bloomed_in[idx + 0] * (1.0f - t) + spR * t;
+    dst_out[idx + 1] = bloomed_in[idx + 1] * (1.0f - t) + spG * t;
+    dst_out[idx + 2] = bloomed_in[idx + 2] * (1.0f - t) + spB * t;
+    dst_out[idx + 3] = bloomed_in[idx + 3] * (1.0f - t) + spA * t;
+}
+
+extern "C" void RunDomeLensFisheyeSpreadVKernel(
+    void* p_Stream, int W, int H, float radius, float vrad, float edgeSpread,
+    const float* spread_h_in, const float* bloomed_in, float* dst_out)
+{
+    dim3 threads(16, 16, 1);
+    dim3 blocks((W + threads.x - 1) / threads.x,
+                (H + threads.y - 1) / threads.y, 1);
+    cudaStream_t stream = static_cast<cudaStream_t>(p_Stream);
+    DomeLensFisheyeSpreadVKernel<<<blocks, threads, 0, stream>>>(
+        W, H, radius, vrad, edgeSpread, spread_h_in, bloomed_in, dst_out);
+}
