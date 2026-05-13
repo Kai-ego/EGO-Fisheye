@@ -470,8 +470,10 @@ void DomeLensFisheyeProcessor::cpuMainPass(OfxRectI win, int W, int H, float s1,
             dstRow += 4;
 
             // Highlight extraction (only if requested)
+            // luma *= A so outside-sphere pixels (A=0) contribute zero highlight — matches
+            // Fusion v1.13 where Glow's input is the EdgeFX premultiplied RGBA buffer.
             if (hl_out != nullptr) {
-                float luma = 0.299f * R + 0.587f * G + 0.114f * B;
+                float luma = (0.299f * R + 0.587f * G + 0.114f * B) * A;
                 float soft = bloom_threshold_softknee(luma, _bthresh, 0.5f);
                 float edgeMask = compute_band_gate(radial_center, _ew);
                 float hl = soft * edgeMask * edgeMask * _ehl;

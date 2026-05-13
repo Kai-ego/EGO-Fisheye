@@ -233,7 +233,9 @@ __kernel void DomeLensFisheyeMainKernel(
     output[outIdx + 2] = B * A;
     output[outIdx + 3] = A;
 
-    float luma = 0.299f * R + 0.587f * G + 0.114f * B;
+    // luma *= A so outside-sphere pixels (A=0) contribute zero highlight — matches
+    // Fusion v1.13 where Glow's input is the EdgeFX premultiplied RGBA buffer.
+    float luma = (0.299f * R + 0.587f * G + 0.114f * B) * A;
     float soft = bloom_threshold_softknee(luma, bloomThreshold, 0.5f);
     float u_center = ((float)x + 0.5f) / (float)W;
     float v_center = ((float)y + 0.5f) / (float)H;
