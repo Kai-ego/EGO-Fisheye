@@ -1,7 +1,11 @@
 """Cross-backend pixel-diff harness for DomeLens OFX.
 
-Workflow (manual):
-1. In Resolve, drop DomeLens Fisheye on a test clip with known params.
+Plugin-agnostic: works for both DomeLens Fisheye and DomeLens Sphere
+(v1.2.0+). Render each effect to a separate output directory.
+
+Workflow (manual, per effect):
+1. In Resolve, drop the DomeLens effect (Fisheye OR Sphere) on a test clip
+   with known params.
 2. Set Preferences > Memory and GPU > GPU processing mode = CUDA.
    Render a single frame to <out>/cuda.png.
 3. Switch to OpenCL, render to <out>/opencl.png.
