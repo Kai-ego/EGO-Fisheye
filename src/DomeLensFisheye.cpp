@@ -179,18 +179,11 @@ void DomeLensFisheyeProcessor::processImagesCUDA()
         return;
     }
 
-    float* main_buf  = nullptr;
-    float* hl_buf    = nullptr;
-    float* bloom_h   = nullptr;
-    float* bloomed   = nullptr;
-    float* spread_h  = nullptr;
+    // Allocate buffers needed in any non-A case.
+    float* main_buf = nullptr;
+    float* hl_buf   = nullptr;
     cudaMalloc((void**)&main_buf, totalPixels * 4 * sizeof(float));
     cudaMalloc((void**)&hl_buf,   totalPixels     * sizeof(float));
-    cudaMalloc((void**)&bloom_h,  totalPixels     * sizeof(float));
-    if (needSpread) {
-        cudaMalloc((void**)&bloomed,  totalPixels * 4 * sizeof(float));
-        cudaMalloc((void**)&spread_h, totalPixels * 4 * sizeof(float));
-    }
 
     RunDomeLensFisheyeMainKernel(
         _pCudaStream, W, H,
@@ -199,28 +192,43 @@ void DomeLensFisheyeProcessor::processImagesCUDA()
         _samplingMode, _superSample,
         in, main_buf, hl_buf);
 
-    float bloomRadius = _ehl * 15.0f;
-    if (bloomRadius < 4.0f) bloomRadius = 4.0f;
-    if (bloomRadius > 30.0f) bloomRadius = 30.0f;
+    float* bloom_h_buf = nullptr;   // alloc only if needBloom
+    float* bloomed_buf = nullptr;   // alloc only if needBloom && needSpread
+    float* spread_input = main_buf; // default for case D (no bloom)
 
-    RunDomeLensFisheyeBloomHKernel(_pCudaStream, W, H, bloomRadius, hl_buf, bloom_h);
+    if (needBloom) {
+        float bloomRadius = _ehl * 15.0f;
+        if (bloomRadius < 4.0f) bloomRadius = 4.0f;
+        if (bloomRadius > 30.0f) bloomRadius = 30.0f;
 
-    if (!needSpread) {
-        RunDomeLensFisheyeBloomVKernel(_pCudaStream, W, H, bloomRadius, bloom_h, main_buf, out);
-    } else {
-        RunDomeLensFisheyeBloomVKernel(_pCudaStream, W, H, bloomRadius, bloom_h, main_buf, bloomed);
-        RunDomeLensFisheyeSpreadHKernel(_pCudaStream, W, H, _sradius, bloomed, spread_h);
+        cudaMalloc((void**)&bloom_h_buf, totalPixels * sizeof(float));
+        RunDomeLensFisheyeBloomHKernel(_pCudaStream, W, H, bloomRadius, hl_buf, bloom_h_buf);
+
+        if (!needSpread) {
+            // Case B: bloom V composites directly into dst.
+            RunDomeLensFisheyeBloomVKernel(_pCudaStream, W, H, bloomRadius, bloom_h_buf, main_buf, out);
+        } else {
+            // Case C: bloom V composites into bloomed_buf, then spread reads it.
+            cudaMalloc((void**)&bloomed_buf, totalPixels * 4 * sizeof(float));
+            RunDomeLensFisheyeBloomVKernel(_pCudaStream, W, H, bloomRadius, bloom_h_buf, main_buf, bloomed_buf);
+            spread_input = bloomed_buf;
+        }
+    }
+
+    if (needSpread) {
+        // Cases C + D: run spread on spread_input.
+        float* spread_h_buf = nullptr;
+        cudaMalloc((void**)&spread_h_buf, totalPixels * 4 * sizeof(float));
+        RunDomeLensFisheyeSpreadHKernel(_pCudaStream, W, H, _sradius, spread_input, spread_h_buf);
         RunDomeLensFisheyeSpreadVKernel(_pCudaStream, W, H, _sradius, _vrad, _espread,
-                                         spread_h, bloomed, out);
+                                         spread_h_buf, spread_input, out);
+        cudaFree(spread_h_buf);
     }
 
     cudaFree(main_buf);
     cudaFree(hl_buf);
-    cudaFree(bloom_h);
-    if (needSpread) {
-        cudaFree(bloomed);
-        cudaFree(spread_h);
-    }
+    if (bloom_h_buf) cudaFree(bloom_h_buf);
+    if (bloomed_buf) cudaFree(bloomed_buf);
 }
 
 void DomeLensFisheyeProcessor::processImagesOpenCL()
@@ -254,13 +262,6 @@ void DomeLensFisheyeProcessor::processImagesOpenCL()
 
     cl_mem main_buf = clCreateBuffer(ctx, CL_MEM_READ_WRITE, totalPixels * 4 * sizeof(float), nullptr, nullptr);
     cl_mem hl_buf   = clCreateBuffer(ctx, CL_MEM_READ_WRITE, totalPixels     * sizeof(float), nullptr, nullptr);
-    cl_mem bloom_h  = clCreateBuffer(ctx, CL_MEM_READ_WRITE, totalPixels     * sizeof(float), nullptr, nullptr);
-    cl_mem bloomed  = nullptr;
-    cl_mem spread_h = nullptr;
-    if (needSpread) {
-        bloomed  = clCreateBuffer(ctx, CL_MEM_READ_WRITE, totalPixels * 4 * sizeof(float), nullptr, nullptr);
-        spread_h = clCreateBuffer(ctx, CL_MEM_READ_WRITE, totalPixels * 4 * sizeof(float), nullptr, nullptr);
-    }
 
     RunDomeLensFisheyeMainKernel_CL(
         _pOpenCLCmdQ, W, H,
@@ -269,28 +270,42 @@ void DomeLensFisheyeProcessor::processImagesOpenCL()
         _samplingMode, _superSample,
         in, (float*)main_buf, (float*)hl_buf);
 
-    float bloomRadius = _ehl * 15.0f;
-    if (bloomRadius < 4.0f) bloomRadius = 4.0f;
-    if (bloomRadius > 30.0f) bloomRadius = 30.0f;
+    cl_mem bloom_h_buf = nullptr;
+    cl_mem bloomed_buf = nullptr;
+    cl_mem spread_input = main_buf;  // default for case D
 
-    RunDomeLensFisheyeBloomHKernel_CL(_pOpenCLCmdQ, W, H, bloomRadius, (float*)hl_buf, (float*)bloom_h);
+    if (needBloom) {
+        float bloomRadius = _ehl * 15.0f;
+        if (bloomRadius < 4.0f) bloomRadius = 4.0f;
+        if (bloomRadius > 30.0f) bloomRadius = 30.0f;
 
-    if (!needSpread) {
-        RunDomeLensFisheyeBloomVKernel_CL(_pOpenCLCmdQ, W, H, bloomRadius, (float*)bloom_h, (float*)main_buf, out);
-    } else {
-        RunDomeLensFisheyeBloomVKernel_CL(_pOpenCLCmdQ, W, H, bloomRadius, (float*)bloom_h, (float*)main_buf, (float*)bloomed);
-        RunDomeLensFisheyeSpreadHKernel_CL(_pOpenCLCmdQ, W, H, _sradius, (float*)bloomed, (float*)spread_h);
+        bloom_h_buf = clCreateBuffer(ctx, CL_MEM_READ_WRITE, totalPixels * sizeof(float), nullptr, nullptr);
+        RunDomeLensFisheyeBloomHKernel_CL(_pOpenCLCmdQ, W, H, bloomRadius, (float*)hl_buf, (float*)bloom_h_buf);
+
+        if (!needSpread) {
+            // Case B: bloom V composites directly into dst.
+            RunDomeLensFisheyeBloomVKernel_CL(_pOpenCLCmdQ, W, H, bloomRadius, (float*)bloom_h_buf, (float*)main_buf, out);
+        } else {
+            // Case C: bloom V composites into bloomed_buf, then spread reads it.
+            bloomed_buf = clCreateBuffer(ctx, CL_MEM_READ_WRITE, totalPixels * 4 * sizeof(float), nullptr, nullptr);
+            RunDomeLensFisheyeBloomVKernel_CL(_pOpenCLCmdQ, W, H, bloomRadius, (float*)bloom_h_buf, (float*)main_buf, (float*)bloomed_buf);
+            spread_input = bloomed_buf;
+        }
+    }
+
+    if (needSpread) {
+        // Cases C + D: run spread on spread_input.
+        cl_mem spread_h_buf = clCreateBuffer(ctx, CL_MEM_READ_WRITE, totalPixels * 4 * sizeof(float), nullptr, nullptr);
+        RunDomeLensFisheyeSpreadHKernel_CL(_pOpenCLCmdQ, W, H, _sradius, (float*)spread_input, (float*)spread_h_buf);
         RunDomeLensFisheyeSpreadVKernel_CL(_pOpenCLCmdQ, W, H, _sradius, _vrad, _espread,
-                                            (float*)spread_h, (float*)bloomed, out);
+                                            (float*)spread_h_buf, (float*)spread_input, out);
+        clReleaseMemObject(spread_h_buf);
     }
 
     clReleaseMemObject(main_buf);
     clReleaseMemObject(hl_buf);
-    clReleaseMemObject(bloom_h);
-    if (needSpread) {
-        clReleaseMemObject(bloomed);
-        clReleaseMemObject(spread_h);
-    }
+    if (bloom_h_buf) clReleaseMemObject(bloom_h_buf);
+    if (bloomed_buf) clReleaseMemObject(bloomed_buf);
 }
 
 void DomeLensFisheyeProcessor::multiThreadProcessImages(OfxRectI p_ProcWindow)
@@ -311,29 +326,33 @@ void DomeLensFisheyeProcessor::multiThreadProcessImages(OfxRectI p_ProcWindow)
         return;
     }
 
+    // Allocate main_buf and hl_buf (hl_buf only used if needBloom; allocate anyway for cpuMainPass signature).
     std::vector<float> main_buf((size_t)W * H * 4, 0.0f);
     std::vector<float> hl_buf((size_t)W * H, 0.0f);
-    std::vector<float> bloom_h_buf((size_t)W * H, 0.0f);
 
     OfxRectI fullWin = bounds;
     cpuMainPass(fullWin, W, H, s1, s2, src, hl_buf.data(), true, main_buf.data());
 
-    float bloomRadius = _ehl * 15.0f;
-    if (bloomRadius < 4.0f) bloomRadius = 4.0f;
-    if (bloomRadius > 30.0f) bloomRadius = 30.0f;
-    cpuBloomH(W, H, bloomRadius, hl_buf.data(), bloom_h_buf.data());
+    std::vector<float> bloom_h_buf;     // allocated only if needBloom
+    std::vector<float> bloomed_buf;     // allocated only if needBloom && needSpread
+    const float* spread_input = main_buf.data();  // default for case D
 
-    if (!needSpread) {
-        cpuBloomVComposite(p_ProcWindow, W, H, bloomRadius, bloom_h_buf.data(), main_buf.data());
-        return;
-    }
+    if (needBloom) {
+        float bloomRadius = _ehl * 15.0f;
+        if (bloomRadius < 4.0f) bloomRadius = 4.0f;
+        if (bloomRadius > 30.0f) bloomRadius = 30.0f;
 
-    // Need spread: bloom V writes to bloomed buffer instead of dst.
-    std::vector<float> bloomed_buf((size_t)W * H * 4, 0.0f);
-    std::vector<float> spread_h_buf((size_t)W * H * 4, 0.0f);
+        bloom_h_buf.assign((size_t)W * H, 0.0f);
+        cpuBloomH(W, H, bloomRadius, hl_buf.data(), bloom_h_buf.data());
 
-    // Inline bloom V into bloomed buffer (variant of cpuBloomVComposite that writes a buffer).
-    {
+        if (!needSpread) {
+            // Case B: bloom V composites into dst.
+            cpuBloomVComposite(p_ProcWindow, W, H, bloomRadius, bloom_h_buf.data(), main_buf.data());
+            return;
+        }
+
+        // Case C: bloom V composites into bloomed_buf for spread to read.
+        bloomed_buf.assign((size_t)W * H * 4, 0.0f);
         int Rk = (int)ceilf(bloomRadius);
         float sigma = bloomRadius / 3.0f;
         for (int y = 0; y < H; ++y) {
@@ -355,10 +374,13 @@ void DomeLensFisheyeProcessor::multiThreadProcessImages(OfxRectI p_ProcWindow)
                 bloomed_buf[idx + 3] = main_buf[idx + 3];
             }
         }
+        spread_input = bloomed_buf.data();
     }
 
-    cpuSpreadH(W, H, _sradius, bloomed_buf.data(), spread_h_buf.data());
-    cpuSpreadVComposite(p_ProcWindow, W, H, _sradius, _vrad, spread_h_buf.data(), bloomed_buf.data());
+    // Case C or D: spread.
+    std::vector<float> spread_h_buf((size_t)W * H * 4, 0.0f);
+    cpuSpreadH(W, H, _sradius, spread_input, spread_h_buf.data());
+    cpuSpreadVComposite(p_ProcWindow, W, H, _sradius, _vrad, spread_h_buf.data(), spread_input);
 }
 
 void DomeLensFisheyeProcessor::cpuMainPass(OfxRectI win, int W, int H, float s1, float s2,
