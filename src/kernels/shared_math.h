@@ -32,16 +32,18 @@ DLF_DEV_HOST float fisheye_project(float radial, float fov) {
     return fisheye_project(radial, fov, 0.0f);
 }
 
-// Glass-ball orthographic projection (Taylor 5th-order, clamped).
-// strength=0 -> identity (no refraction). strength=1.0 -> standard glass ball.
-// Taylor overshoots ~1.0045 at r=1, so clamp to 1.
+// Glass-ball refraction based on hemisphere height (z component of sphere normal).
+// strength=0 -> identity (no refraction). strength=1.0 -> natural glass.
+// strength=2-3 -> exaggerated VFX. The edge compresses the periphery into the
+// sphere (Snell-like wrap); the centre stays mostly stationary. Capped at 2.5
+// to keep sample positions safely inside common aspect ratios (16:9 frame edge
+// at ~3.6, so 2.5 leaves margin without visible black sampling artefacts).
 DLF_DEV_HOST float sphere_project(float radial, float strength) {
     if (radial <= 0.0f) return 0.0f;
-    float r  = radial;
-    float r3 = r * r * r;
-    float r5 = r3 * r * r;
-    float proj = r + strength * (0.5708f * r - 0.6460f * r3 + 0.0797f * r5);
-    return fminf(proj, 1.0f);
+    if (radial >= 1.0f) return radial;
+    float h = sqrtf(1.0f - radial * radial);
+    float r_new = radial * (1.0f + strength * (1.0f - h));
+    return fminf(r_new, 2.5f);
 }
 
 DLF_DEV_HOST float compute_band_gate(float radial, float edgeWidth) {

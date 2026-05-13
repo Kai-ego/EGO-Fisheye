@@ -26,11 +26,10 @@ inline float fisheye_project(float radial, float fov) {
 
 inline float sphere_project(float radial, float strength) {
     if (radial <= 0.0f) return 0.0f;
-    float r  = radial;
-    float r3 = r * r * r;
-    float r5 = r3 * r * r;
-    float proj = r + strength * (0.5708f * r - 0.6460f * r3 + 0.0797f * r5);
-    return fmin(proj, 1.0f);
+    if (radial >= 1.0f) return radial;
+    float h = sqrt(1.0f - radial * radial);
+    float r_new = radial * (1.0f + strength * (1.0f - h));
+    return fmin(r_new, 2.5f);
 }
 
 inline float compute_band_gate(float radial, float ew) {
