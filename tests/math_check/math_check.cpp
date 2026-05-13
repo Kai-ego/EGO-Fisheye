@@ -118,6 +118,12 @@ int main() {
     check("bloom_threshold_softknee(1.5, 0.7, 0.5) above",
           bloom_threshold_softknee(1.5f, 0.7f, 0.5f), 0.8f, 1e-4f);
 
+    // sphere_project: Taylor 5th-order glass-ball projection
+    check("sphere_project center r=0 -> 0",            sphere_project(0.0f, 1.0f), 0.0f, 1e-6f);
+    check("sphere_project r=1 strength=1 clamped",     sphere_project(1.0f, 1.0f), 1.0f, 1e-6f);
+    check("sphere_project r=0.5 strength=1",           sphere_project(0.5f, 1.0f), 0.5f + 1.0f * (0.5708f*0.5f - 0.6460f*0.125f + 0.0797f*0.03125f), 1e-5f);
+    check("sphere_project r=0.5 strength=0 identity",  sphere_project(0.5f, 0.0f), 0.5f, 1e-6f);
+
     if (g_failures == 0) {
         std::printf("\nAll math checks passed.\n");
         return 0;

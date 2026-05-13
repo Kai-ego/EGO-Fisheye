@@ -24,6 +24,15 @@ inline float fisheye_project(float radial, float fov) {
     return pow(radial, exponent);
 }
 
+inline float sphere_project(float radial, float strength) {
+    if (radial <= 0.0f) return 0.0f;
+    float r  = radial;
+    float r3 = r * r * r;
+    float r5 = r3 * r * r;
+    float proj = r + strength * (0.5708f * r - 0.6460f * r3 + 0.0797f * r5);
+    return fmin(proj, 1.0f);
+}
+
 inline float compute_band_gate(float radial, float ew) {
     float w = max(ew, 0.001f);
     float t = (radial + w - 1.0f) / w;

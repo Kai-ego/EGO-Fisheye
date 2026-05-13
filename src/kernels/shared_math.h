@@ -32,6 +32,18 @@ DLF_DEV_HOST float fisheye_project(float radial, float fov) {
     return fisheye_project(radial, fov, 0.0f);
 }
 
+// Glass-ball orthographic projection (Taylor 5th-order, clamped).
+// strength=0 -> identity (no refraction). strength=1.0 -> standard glass ball.
+// Taylor overshoots ~1.0045 at r=1, so clamp to 1.
+DLF_DEV_HOST float sphere_project(float radial, float strength) {
+    if (radial <= 0.0f) return 0.0f;
+    float r  = radial;
+    float r3 = r * r * r;
+    float r5 = r3 * r * r;
+    float proj = r + strength * (0.5708f * r - 0.6460f * r3 + 0.0797f * r5);
+    return fminf(proj, 1.0f);
+}
+
 DLF_DEV_HOST float compute_band_gate(float radial, float edgeWidth) {
     float w = fmaxf(edgeWidth, 0.001f);
     float t = (radial + w - 1.0f) / w;
