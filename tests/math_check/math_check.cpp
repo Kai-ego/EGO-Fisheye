@@ -107,6 +107,12 @@ int main() {
     check("bloom_threshold_softknee(0.3, 0.7, 0.5) below",
           bloom_threshold_softknee(0.3f, 0.7f, 0.5f), 0.0f);
 
+    // bloom_threshold_softknee: midpoint of knee zone (quadratic ramp)
+    // threshold=0.7, knee=0.5 -> kneeWidth=0.35, lower=0.35, upper=1.05.
+    // luma=0.7 (== threshold, midpoint of knee) -> t=0.5, result = 0.25 * 0.35 = 0.0875
+    check("bloom_threshold_softknee(0.7, 0.7, 0.5) knee midpoint",
+          bloom_threshold_softknee(0.7f, 0.7f, 0.5f), 0.0875f, 1e-4f);
+
     // bloom_threshold_softknee: well above threshold returns (luma - threshold)
     // upper = threshold + threshold*knee = 0.7 + 0.35 = 1.05; use luma=1.5 (above 1.05)
     check("bloom_threshold_softknee(1.5, 0.7, 0.5) above",
