@@ -136,6 +136,7 @@ __kernel void DomeLensFisheyeKernel(
     int W, int H,
     float fov, float vrad,
     float ew, float es, float er, float ed,
+    float edgeBlur,
     int samplingMode, int superSample,
     __global const float* input, __global float* output)
 {
@@ -169,16 +170,39 @@ __kernel void DomeLensFisheyeKernel(
             float rOff = -bandT * ed * 0.01f;
             float bOff = +bandT * ed * 0.01f;
 
-            float fxR = 0.5f + (refrR + rOff) * 0.495f * cos(theta) / (2.f * s1);
-            float fyR = 0.5f + (refrR + rOff) * 0.495f * sin(theta) / (2.f * s2);
-            float fxG = 0.5f + refrR          * 0.495f * cos(theta) / (2.f * s1);
-            float fyG = 0.5f + refrR          * 0.495f * sin(theta) / (2.f * s2);
-            float fxB = 0.5f + (refrR + bOff) * 0.495f * cos(theta) / (2.f * s1);
-            float fyB = 0.5f + (refrR + bOff) * 0.495f * sin(theta) / (2.f * s2);
+            float cosT = cos(theta), sinT = sin(theta);
+            float sxR = (0.5f + (refrR + rOff) * 0.495f * cosT / (2.f * s1)) * (float)W;
+            float syR = (0.5f + (refrR + rOff) * 0.495f * sinT / (2.f * s2)) * (float)H;
+            float sxG = (0.5f + refrR          * 0.495f * cosT / (2.f * s1)) * (float)W;
+            float syG = (0.5f + refrR          * 0.495f * sinT / (2.f * s2)) * (float)H;
+            float sxB = (0.5f + (refrR + bOff) * 0.495f * cosT / (2.f * s1)) * (float)W;
+            float syB = (0.5f + (refrR + bOff) * 0.495f * sinT / (2.f * s2)) * (float)H;
 
-            R += sample_channel(input, W, H, fxR * (float)W, fyR * (float)H, 0, samplingMode);
-            G += sample_channel(input, W, H, fxG * (float)W, fyG * (float)H, 1, samplingMode);
-            B += sample_channel(input, W, H, fxB * (float)W, fyB * (float)H, 2, samplingMode);
+            float rCenter = sample_channel(input, W, H, sxR, syR, 0, samplingMode);
+            float gCenter = sample_channel(input, W, H, sxG, syG, 1, samplingMode);
+            float bCenter = sample_channel(input, W, H, sxB, syB, 2, samplingMode);
+
+            if (bandT > 0.0f && edgeBlur > 0.0f) {
+                float dx = edgeBlur * bandT * 2.0f;
+                float rSum = 0.f, gSum = 0.f, bSum = 0.f;
+                for (int oy = -1; oy <= 1; ++oy) {
+                    float ofy = (float)oy * dx;
+                    for (int ox = -1; ox <= 1; ++ox) {
+                        float ofx = (float)ox * dx;
+                        rSum += sample_channel(input, W, H, sxR + ofx, syR + ofy, 0, samplingMode);
+                        gSum += sample_channel(input, W, H, sxG + ofx, syG + ofy, 1, samplingMode);
+                        bSum += sample_channel(input, W, H, sxB + ofx, syB + ofy, 2, samplingMode);
+                    }
+                }
+                float invCount = 1.0f / 9.0f;
+                R += rCenter * (1.0f - bandT) + rSum * invCount * bandT;
+                G += gCenter * (1.0f - bandT) + gSum * invCount * bandT;
+                B += bCenter * (1.0f - bandT) + bSum * invCount * bandT;
+            } else {
+                R += rCenter;
+                G += gCenter;
+                B += bCenter;
+            }
             A += soft_alpha(radial, es);
             ++samples;
         }
@@ -219,6 +243,7 @@ extern "C" void RunDomeLensFisheyeOpenCLKernel(
     void* p_CmdQ, int W, int H,
     float fov, float vrad,
     float ew, float es, float er, float ed,
+    float edgeBlur,
     int samplingMode, int superSample,
     const float* input, float* output)
 {
@@ -264,6 +289,7 @@ extern "C" void RunDomeLensFisheyeOpenCLKernel(
     err |= clSetKernelArg(kernel, argIdx++, sizeof(float), &es);
     err |= clSetKernelArg(kernel, argIdx++, sizeof(float), &er);
     err |= clSetKernelArg(kernel, argIdx++, sizeof(float), &ed);
+    err |= clSetKernelArg(kernel, argIdx++, sizeof(float), &edgeBlur);
     err |= clSetKernelArg(kernel, argIdx++, sizeof(int),   &samplingMode);
     err |= clSetKernelArg(kernel, argIdx++, sizeof(int),   &superSample);
     err |= clSetKernelArg(kernel, argIdx++, sizeof(cl_mem), &inBuf);

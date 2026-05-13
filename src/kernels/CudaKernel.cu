@@ -5,6 +5,7 @@ __global__ void DomeLensFisheyeKernel(
     int W, int H,
     float fov, float vrad,
     float ew, float es, float er, float ed,
+    float edgeBlur,
     int samplingMode, int superSample,
     const float* input, float* output)
 {
@@ -40,16 +41,44 @@ __global__ void DomeLensFisheyeKernel(
             float rOff = -bandT * ed * 0.01f;
             float bOff = +bandT * ed * 0.01f;
 
-            float fxR = 0.5f + (refrR + rOff) * 0.495f * cosf(theta) / (2.f * s1);
-            float fyR = 0.5f + (refrR + rOff) * 0.495f * sinf(theta) / (2.f * s2);
-            float fxG = 0.5f + refrR          * 0.495f * cosf(theta) / (2.f * s1);
-            float fyG = 0.5f + refrR          * 0.495f * sinf(theta) / (2.f * s2);
-            float fxB = 0.5f + (refrR + bOff) * 0.495f * cosf(theta) / (2.f * s1);
-            float fyB = 0.5f + (refrR + bOff) * 0.495f * sinf(theta) / (2.f * s2);
+            // 3-tap spectral CA + optional 3x3 box blur weighted by edge band gate.
+            float cosT = cosf(theta), sinT = sinf(theta);
+            float sxR = (0.5f + (refrR + rOff) * 0.495f * cosT / (2.f * s1)) * (float)W;
+            float syR = (0.5f + (refrR + rOff) * 0.495f * sinT / (2.f * s2)) * (float)H;
+            float sxG = (0.5f + refrR          * 0.495f * cosT / (2.f * s1)) * (float)W;
+            float syG = (0.5f + refrR          * 0.495f * sinT / (2.f * s2)) * (float)H;
+            float sxB = (0.5f + (refrR + bOff) * 0.495f * cosT / (2.f * s1)) * (float)W;
+            float syB = (0.5f + (refrR + bOff) * 0.495f * sinT / (2.f * s2)) * (float)H;
 
-            R += sample_channel(input, W, H, fxR * (float)W, fyR * (float)H, 0, samplingMode);
-            G += sample_channel(input, W, H, fxG * (float)W, fyG * (float)H, 1, samplingMode);
-            B += sample_channel(input, W, H, fxB * (float)W, fyB * (float)H, 2, samplingMode);
+            float rCenter = sample_channel(input, W, H, sxR, syR, 0, samplingMode);
+            float gCenter = sample_channel(input, W, H, sxG, syG, 1, samplingMode);
+            float bCenter = sample_channel(input, W, H, sxB, syB, 2, samplingMode);
+
+            if (bandT > 0.0f && edgeBlur > 0.0f) {
+                float dx = edgeBlur * bandT * 2.0f;  // pixel offset
+                float rSum = 0.f, gSum = 0.f, bSum = 0.f;
+                for (int oy = -1; oy <= 1; ++oy) {
+                    float ofy = (float)oy * dx;
+                    for (int ox = -1; ox <= 1; ++ox) {
+                        float ofx = (float)ox * dx;
+                        rSum += sample_channel(input, W, H, sxR + ofx, syR + ofy, 0, samplingMode);
+                        gSum += sample_channel(input, W, H, sxG + ofx, syG + ofy, 1, samplingMode);
+                        bSum += sample_channel(input, W, H, sxB + ofx, syB + ofy, 2, samplingMode);
+                    }
+                }
+                float invCount = 1.0f / 9.0f;
+                float rBox = rSum * invCount;
+                float gBox = gSum * invCount;
+                float bBox = bSum * invCount;
+                // Blend by bandT: full blur at sphere edge, no blur at centre.
+                R += rCenter * (1.0f - bandT) + rBox * bandT;
+                G += gCenter * (1.0f - bandT) + gBox * bandT;
+                B += bCenter * (1.0f - bandT) + bBox * bandT;
+            } else {
+                R += rCenter;
+                G += gCenter;
+                B += bCenter;
+            }
             A += soft_alpha(radial, es);
             ++samples;
         }
@@ -69,6 +98,7 @@ extern "C" void RunDomeLensFisheyeCudaKernel(
     void* p_Stream, int W, int H,
     float fov, float vrad,
     float ew, float es, float er, float ed,
+    float edgeBlur,
     int samplingMode, int superSample,
     const float* input, float* output)
 {
@@ -77,6 +107,6 @@ extern "C" void RunDomeLensFisheyeCudaKernel(
                 (H + threads.y - 1) / threads.y, 1);
     cudaStream_t stream = static_cast<cudaStream_t>(p_Stream);
     DomeLensFisheyeKernel<<<blocks, threads, 0, stream>>>(
-        W, H, fov, vrad, ew, es, er, ed,
+        W, H, fov, vrad, ew, es, er, ed, edgeBlur,
         samplingMode, superSample, input, output);
 }

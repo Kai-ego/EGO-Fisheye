@@ -15,6 +15,7 @@ extern "C" void RunDomeLensFisheyeCudaKernel(
     void* p_Stream, int W, int H,
     float fov, float vrad,
     float ew, float es, float er, float ed,
+    float edgeBlur,
     int samplingMode, int superSample,
     const float* input, float* output);
 
@@ -22,6 +23,7 @@ extern "C" void RunDomeLensFisheyeOpenCLKernel(
     void* p_CmdQ, int W, int H,
     float fov, float vrad,
     float ew, float es, float er, float ed,
+    float edgeBlur,
     int samplingMode, int superSample,
     const float* input, float* output);
 
@@ -142,17 +144,35 @@ void DomeLensFisheyeProcessor::multiThreadProcessImages(OfxRectI p_ProcWindow)
                     float rOff = -bandT * _ed * 0.01f;
                     float bOff = +bandT * _ed * 0.01f;
 
-                    auto sampleAt = [&](float r, int c) -> float {
-                        float fx = 0.5f + r * 0.495f * cosf(theta) / (2.0f * s1);
-                        float fy = 0.5f + r * 0.495f * sinf(theta) / (2.0f * s2);
-                        float sx = fx * (float)W;
-                        float sy = fy * (float)H;
-                        return sample_channel(src, W, H, sx, sy, c, _samplingMode);
-                    };
+                    float cosT = cosf(theta), sinT = sinf(theta);
+                    float sxR = (0.5f + (refrR + rOff) * 0.495f * cosT / (2.0f * s1)) * (float)W;
+                    float syR = (0.5f + (refrR + rOff) * 0.495f * sinT / (2.0f * s2)) * (float)H;
+                    float sxG = (0.5f + refrR          * 0.495f * cosT / (2.0f * s1)) * (float)W;
+                    float syG = (0.5f + refrR          * 0.495f * sinT / (2.0f * s2)) * (float)H;
+                    float sxB = (0.5f + (refrR + bOff) * 0.495f * cosT / (2.0f * s1)) * (float)W;
+                    float syB = (0.5f + (refrR + bOff) * 0.495f * sinT / (2.0f * s2)) * (float)H;
 
-                    float r = sampleAt(refrR + rOff, 0);
-                    float g = sampleAt(refrR,        1);
-                    float b = sampleAt(refrR + bOff, 2);
+                    float r = sample_channel(src, W, H, sxR, syR, 0, _samplingMode);
+                    float g = sample_channel(src, W, H, sxG, syG, 1, _samplingMode);
+                    float b = sample_channel(src, W, H, sxB, syB, 2, _samplingMode);
+
+                    if (bandT > 0.0f && _eblur > 0.0f) {
+                        float dx = _eblur * bandT * 2.0f;
+                        float rSum = 0.f, gSum = 0.f, bSum = 0.f;
+                        for (int oy = -1; oy <= 1; ++oy) {
+                            float ofy = (float)oy * dx;
+                            for (int ox = -1; ox <= 1; ++ox) {
+                                float ofx = (float)ox * dx;
+                                rSum += sample_channel(src, W, H, sxR + ofx, syR + ofy, 0, _samplingMode);
+                                gSum += sample_channel(src, W, H, sxG + ofx, syG + ofy, 1, _samplingMode);
+                                bSum += sample_channel(src, W, H, sxB + ofx, syB + ofy, 2, _samplingMode);
+                            }
+                        }
+                        float invCount = 1.0f / 9.0f;
+                        r = r * (1.0f - bandT) + rSum * invCount * bandT;
+                        g = g * (1.0f - bandT) + gSum * invCount * bandT;
+                        b = b * (1.0f - bandT) + bSum * invCount * bandT;
+                    }
                     float a = soft_alpha(radial, _es);
 
                     R += r; G += g; B += b; A += a;
@@ -185,6 +205,7 @@ void DomeLensFisheyeProcessor::processImagesCUDA()
     RunDomeLensFisheyeCudaKernel(
         _pCudaStream, W, H,
         _fov, _vrad, _ew, _es, _er, _ed,
+        _eblur,
         _samplingMode, _superSample,
         in, out);
 }
@@ -201,6 +222,7 @@ void DomeLensFisheyeProcessor::processImagesOpenCL()
     RunDomeLensFisheyeOpenCLKernel(
         _pOpenCLCmdQ, W, H,
         _fov, _vrad, _ew, _es, _er, _ed,
+        _eblur,
         _samplingMode, _superSample,
         in, out);
 }
