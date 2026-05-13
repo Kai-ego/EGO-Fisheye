@@ -91,6 +91,27 @@ int main() {
               r, 0.42f, 1e-3f);
     }
 
+    // gaussian_weight: peak at x=0
+    check("gaussian_weight(0, 1.0)",
+          gaussian_weight(0.0f, 1.0f), 1.0f);
+
+    // gaussian_weight: 3-sigma tail
+    check("gaussian_weight(3, 1.0)",
+          gaussian_weight(3.0f, 1.0f), std::exp(-4.5f), 1e-4f);
+
+    // gaussian_weight: symmetric in sign (function is even)
+    check("gaussian_weight(-2, 1.5) == gaussian_weight(2, 1.5)",
+          gaussian_weight(-2.0f, 1.5f), gaussian_weight(2.0f, 1.5f));
+
+    // bloom_threshold_softknee: below threshold returns 0
+    check("bloom_threshold_softknee(0.3, 0.7, 0.5) below",
+          bloom_threshold_softknee(0.3f, 0.7f, 0.5f), 0.0f);
+
+    // bloom_threshold_softknee: well above threshold returns (luma - threshold)
+    // upper = threshold + threshold*knee = 0.7 + 0.35 = 1.05; use luma=1.5 (above 1.05)
+    check("bloom_threshold_softknee(1.5, 0.7, 0.5) above",
+          bloom_threshold_softknee(1.5f, 0.7f, 0.5f), 0.8f, 1e-4f);
+
     if (g_failures == 0) {
         std::printf("\nAll math checks passed.\n");
         return 0;

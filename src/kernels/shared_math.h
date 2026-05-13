@@ -140,4 +140,25 @@ DLF_DEV_HOST float sample_channel(const float* img, int W, int H,
     return sample_lanczos4(img, W, H, fx, fy, c);
 }
 
+// Gaussian kernel weight at distance x with std deviation sigma.
+// Note: not normalised; caller divides by accumulated weight.
+DLF_DEV_HOST float gaussian_weight(float x, float sigma) {
+    float s = fmaxf(sigma, 1e-6f);
+    float t = x / s;
+    return expf(-0.5f * t * t);
+}
+
+// Soft-knee bloom threshold (Unity HDRP style).
+// Returns 0 below `threshold - knee*threshold`, ramps quadratically through
+// the knee zone, and returns (luma - threshold) above it.
+DLF_DEV_HOST float bloom_threshold_softknee(float luma, float threshold, float knee) {
+    float kneeWidth = threshold * knee;
+    float lower = threshold - kneeWidth;
+    float upper = threshold + kneeWidth;
+    if (luma <= lower) return 0.0f;
+    if (luma >= upper) return luma - threshold;
+    float t = (luma - lower) / (2.0f * kneeWidth);
+    return t * t * kneeWidth;
+}
+
 #endif // DOMELENS_SHARED_MATH_H
