@@ -644,6 +644,7 @@ void describeCommonParams(OFX::ImageEffectDescriptor& p_Desc, OFX::PageParamDesc
 void OFX::Plugin::getPluginIDs(OFX::PluginFactoryArray& p_FactoryArray)
 {
     static DomeLensFisheyeFactory fisheyeFactory;
+    static DomeLensSphereFactory  sphereFactory;
     p_FactoryArray.push_back(&fisheyeFactory);
-    // Sphere factory will be added in Task 5.
+    p_FactoryArray.push_back(&sphereFactory);
 }
