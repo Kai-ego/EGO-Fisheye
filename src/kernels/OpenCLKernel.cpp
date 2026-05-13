@@ -17,6 +17,7 @@ inline float compute_theta(float u, float v) {
 
 inline float fisheye_project(float radial, float fov) {
     if (radial <= 0.0f) return 0.0f;
+    // OpenCL has no overloading; peephole hardcoded 0 to mirror shared_math.h 2-arg overload.
     float peephole = 0.0f;
     float p = max(peephole, 0.0f);
     float exponent = 1.0f + (fov*fov/8100.0f - 1.0f) * pow(radial, p * 8.0f);
