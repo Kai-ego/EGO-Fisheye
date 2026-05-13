@@ -132,13 +132,29 @@ inline float sample_channel(__global const float* img, int W, int H,
     return sample_lanczos4(img, W, H, fx, fy, c);
 }
 
-__kernel void DomeLensFisheyeKernel(
+inline float gaussian_weight(float x, float sigma) {
+    float s = max(sigma, 1e-6f);
+    float t = x / s;
+    return exp(-0.5f * t * t);
+}
+
+inline float bloom_threshold_softknee(float luma, float threshold, float knee) {
+    float kneeWidth = threshold * knee;
+    float lower = threshold - kneeWidth;
+    float upper = threshold + kneeWidth;
+    if (luma <= lower) return 0.0f;
+    if (luma >= upper) return luma - threshold;
+    float t = (luma - lower) / (2.0f * kneeWidth);
+    return t * t * kneeWidth;
+}
+
+__kernel void DomeLensFisheyeMainKernel(
     int W, int H,
     float fov, float vrad,
     float ew, float es, float er, float ed,
-    float edgeBlur,
+    float edgeBlur, float edgeHighlight, float bloomThreshold,
     int samplingMode, int superSample,
-    __global const float* input, __global float* output)
+    __global const float* input, __global float* output, __global float* highlight_out)
 {
     int x = get_global_id(0);
     int y = get_global_id(1);
@@ -216,18 +232,79 @@ __kernel void DomeLensFisheyeKernel(
     output[outIdx + 1] = G * A;
     output[outIdx + 2] = B * A;
     output[outIdx + 3] = A;
+
+    float luma = 0.299f * R + 0.587f * G + 0.114f * B;
+    float soft = bloom_threshold_softknee(luma, bloomThreshold, 0.5f);
+    float u_center = ((float)x + 0.5f) / (float)W;
+    float v_center = ((float)y + 0.5f) / (float)H;
+    float r_center = compute_radial(u_center, v_center, s1, s2, vrad);
+    float edgeMask = compute_band_gate(r_center, ew);
+    float hl = soft * edgeMask * edgeMask * edgeHighlight;
+    highlight_out[y * W + x] = hl;
+}
+
+__kernel void DomeLensFisheyeBloomHKernel(
+    int W, int H, float radius,
+    __global const float* highlight_in, __global float* h_out)
+{
+    int x = get_global_id(0);
+    int y = get_global_id(1);
+    if (x >= W || y >= H) return;
+
+    int R = (int)ceil(radius);
+    float sigma = radius / 3.0f;
+    float sum = 0.0f, wsum = 0.0f;
+    for (int i = -R; i <= R; ++i) {
+        int xx = x + i;
+        if (xx < 0 || xx >= W) continue;
+        float w = gaussian_weight((float)i, sigma);
+        sum += highlight_in[y * W + xx] * w;
+        wsum += w;
+    }
+    h_out[y * W + x] = (wsum > 1e-6f) ? sum / wsum : 0.0f;
+}
+
+__kernel void DomeLensFisheyeBloomVKernel(
+    int W, int H, float radius,
+    __global const float* bloom_h_in,
+    __global const float* main_in,
+    __global float* bloomed_out)
+{
+    int x = get_global_id(0);
+    int y = get_global_id(1);
+    if (x >= W || y >= H) return;
+
+    int R = (int)ceil(radius);
+    float sigma = radius / 3.0f;
+    float sum = 0.0f, wsum = 0.0f;
+    for (int j = -R; j <= R; ++j) {
+        int yy = y + j;
+        if (yy < 0 || yy >= H) continue;
+        float w = gaussian_weight((float)j, sigma);
+        sum += bloom_h_in[yy * W + x] * w;
+        wsum += w;
+    }
+    float bloom_v = (wsum > 1e-6f) ? sum / wsum : 0.0f;
+
+    int idx = (y * W + x) * 4;
+    bloomed_out[idx + 0] = main_in[idx + 0] + bloom_v;
+    bloomed_out[idx + 1] = main_in[idx + 1] + bloom_v;
+    bloomed_out[idx + 2] = main_in[idx + 2] + bloom_v;
+    bloomed_out[idx + 3] = main_in[idx + 3];
 }
 )CLC";
 
 // v1.0 assumes Resolve serialises renders per cl_command_queue. The cached
-// cl_kernel handle has mutable arg state (clSetKernelArg). If a future
+// cl_kernel handles have mutable arg state (clSetKernelArg). If a future
 // Resolve version dispatches two renders on the same queue concurrently,
 // arg-set / enqueue would race. Mitigate then via clCloneKernel (OpenCL 2.1+)
 // or per-dispatch kernel creation.
 namespace {
     struct KernelCache {
         cl_program program;
-        cl_kernel  kernel;
+        cl_kernel  main_kernel;
+        cl_kernel  bloom_h_kernel;
+        cl_kernel  bloom_v_kernel;
     };
     std::map<cl_command_queue, KernelCache> g_cache;
     std::mutex g_cacheMutex;
@@ -239,67 +316,133 @@ static bool checkErr(cl_int err, const char* op) {
     return false;
 }
 
-extern "C" void RunDomeLensFisheyeOpenCLKernel(
+static KernelCache* getOrBuildKernelCache(cl_command_queue cmdQ) {
+    std::lock_guard<std::mutex> lock(g_cacheMutex);
+    auto it = g_cache.find(cmdQ);
+    if (it != g_cache.end()) return &it->second;
+
+    cl_context ctx = nullptr;
+    clGetCommandQueueInfo(cmdQ, CL_QUEUE_CONTEXT, sizeof(ctx), &ctx, nullptr);
+    cl_device_id dev = nullptr;
+    clGetCommandQueueInfo(cmdQ, CL_QUEUE_DEVICE, sizeof(dev), &dev, nullptr);
+
+    cl_int err = 0;
+    const char* src = kDomeLensFisheyeOpenCLSource;
+    cl_program prog = clCreateProgramWithSource(ctx, 1, &src, nullptr, &err);
+    if (!checkErr(err, "clCreateProgramWithSource")) return nullptr;
+    err = clBuildProgram(prog, 1, &dev, "-cl-fast-relaxed-math -cl-mad-enable", nullptr, nullptr);
+    if (!checkErr(err, "clBuildProgram")) return nullptr;
+
+    cl_kernel main_k = clCreateKernel(prog, "DomeLensFisheyeMainKernel", &err);
+    if (!checkErr(err, "clCreateKernel main")) return nullptr;
+    cl_kernel bh_k = clCreateKernel(prog, "DomeLensFisheyeBloomHKernel", &err);
+    if (!checkErr(err, "clCreateKernel bloom_h")) return nullptr;
+    cl_kernel bv_k = clCreateKernel(prog, "DomeLensFisheyeBloomVKernel", &err);
+    if (!checkErr(err, "clCreateKernel bloom_v")) return nullptr;
+
+    KernelCache kc { prog, main_k, bh_k, bv_k };
+    auto inserted = g_cache.emplace(cmdQ, kc);
+    return &inserted.first->second;
+}
+
+extern "C" void RunDomeLensFisheyeMainKernel_CL(
     void* p_CmdQ, int W, int H,
     float fov, float vrad,
     float ew, float es, float er, float ed,
-    float edgeBlur,
+    float edgeBlur, float edgeHighlight, float bloomThreshold,
     int samplingMode, int superSample,
-    const float* input, float* output)
+    const float* input, float* output, float* highlight_out)
 {
     cl_command_queue cmdQ = static_cast<cl_command_queue>(p_CmdQ);
-
-    cl_kernel kernel = nullptr;
-    {
-        std::lock_guard<std::mutex> lock(g_cacheMutex);
-        auto it = g_cache.find(cmdQ);
-        if (it != g_cache.end()) {
-            kernel = it->second.kernel;
-        } else {
-            cl_context ctx = nullptr;
-            clGetCommandQueueInfo(cmdQ, CL_QUEUE_CONTEXT, sizeof(ctx), &ctx, nullptr);
-            cl_device_id dev = nullptr;
-            clGetCommandQueueInfo(cmdQ, CL_QUEUE_DEVICE, sizeof(dev), &dev, nullptr);
-
-            cl_int err = 0;
-            const char* src = kDomeLensFisheyeOpenCLSource;
-            cl_program prog = clCreateProgramWithSource(ctx, 1, &src, nullptr, &err);
-            if (!checkErr(err, "clCreateProgramWithSource")) return;
-            err = clBuildProgram(prog, 1, &dev, "-cl-fast-relaxed-math -cl-mad-enable", nullptr, nullptr);
-            if (!checkErr(err, "clBuildProgram")) {
-                return;
-            }
-            cl_kernel k = clCreateKernel(prog, "DomeLensFisheyeKernel", &err);
-            if (!checkErr(err, "clCreateKernel")) return;
-            g_cache[cmdQ] = { prog, k };
-            kernel = k;
-        }
-    }
+    KernelCache* kc = getOrBuildKernelCache(cmdQ);
+    if (!kc) return;
 
     cl_mem inBuf  = (cl_mem)input;
     cl_mem outBuf = (cl_mem)output;
+    cl_mem hlBuf  = (cl_mem)highlight_out;
 
     cl_int err = 0;
     int argIdx = 0;
-    err |= clSetKernelArg(kernel, argIdx++, sizeof(int),   &W);
-    err |= clSetKernelArg(kernel, argIdx++, sizeof(int),   &H);
-    err |= clSetKernelArg(kernel, argIdx++, sizeof(float), &fov);
-    err |= clSetKernelArg(kernel, argIdx++, sizeof(float), &vrad);
-    err |= clSetKernelArg(kernel, argIdx++, sizeof(float), &ew);
-    err |= clSetKernelArg(kernel, argIdx++, sizeof(float), &es);
-    err |= clSetKernelArg(kernel, argIdx++, sizeof(float), &er);
-    err |= clSetKernelArg(kernel, argIdx++, sizeof(float), &ed);
-    err |= clSetKernelArg(kernel, argIdx++, sizeof(float), &edgeBlur);
-    err |= clSetKernelArg(kernel, argIdx++, sizeof(int),   &samplingMode);
-    err |= clSetKernelArg(kernel, argIdx++, sizeof(int),   &superSample);
-    err |= clSetKernelArg(kernel, argIdx++, sizeof(cl_mem), &inBuf);
-    err |= clSetKernelArg(kernel, argIdx++, sizeof(cl_mem), &outBuf);
-    if (!checkErr(err, "clSetKernelArg")) return;
+    err |= clSetKernelArg(kc->main_kernel, argIdx++, sizeof(int),   &W);
+    err |= clSetKernelArg(kc->main_kernel, argIdx++, sizeof(int),   &H);
+    err |= clSetKernelArg(kc->main_kernel, argIdx++, sizeof(float), &fov);
+    err |= clSetKernelArg(kc->main_kernel, argIdx++, sizeof(float), &vrad);
+    err |= clSetKernelArg(kc->main_kernel, argIdx++, sizeof(float), &ew);
+    err |= clSetKernelArg(kc->main_kernel, argIdx++, sizeof(float), &es);
+    err |= clSetKernelArg(kc->main_kernel, argIdx++, sizeof(float), &er);
+    err |= clSetKernelArg(kc->main_kernel, argIdx++, sizeof(float), &ed);
+    err |= clSetKernelArg(kc->main_kernel, argIdx++, sizeof(float), &edgeBlur);
+    err |= clSetKernelArg(kc->main_kernel, argIdx++, sizeof(float), &edgeHighlight);
+    err |= clSetKernelArg(kc->main_kernel, argIdx++, sizeof(float), &bloomThreshold);
+    err |= clSetKernelArg(kc->main_kernel, argIdx++, sizeof(int),   &samplingMode);
+    err |= clSetKernelArg(kc->main_kernel, argIdx++, sizeof(int),   &superSample);
+    err |= clSetKernelArg(kc->main_kernel, argIdx++, sizeof(cl_mem), &inBuf);
+    err |= clSetKernelArg(kc->main_kernel, argIdx++, sizeof(cl_mem), &outBuf);
+    err |= clSetKernelArg(kc->main_kernel, argIdx++, sizeof(cl_mem), &hlBuf);
+    if (!checkErr(err, "clSetKernelArg main")) return;
 
     size_t local[2]  = { 16, 16 };
     size_t global[2] = {
         ((size_t)W + local[0] - 1) / local[0] * local[0],
         ((size_t)H + local[1] - 1) / local[1] * local[1]
     };
-    clEnqueueNDRangeKernel(cmdQ, kernel, 2, nullptr, global, local, 0, nullptr, nullptr);
+    clEnqueueNDRangeKernel(cmdQ, kc->main_kernel, 2, nullptr, global, local, 0, nullptr, nullptr);
+}
+
+extern "C" void RunDomeLensFisheyeBloomHKernel_CL(
+    void* p_CmdQ, int W, int H, float radius,
+    const float* highlight_in, float* h_out)
+{
+    cl_command_queue cmdQ = static_cast<cl_command_queue>(p_CmdQ);
+    KernelCache* kc = getOrBuildKernelCache(cmdQ);
+    if (!kc) return;
+
+    cl_mem inBuf  = (cl_mem)highlight_in;
+    cl_mem outBuf = (cl_mem)h_out;
+
+    cl_int err = 0;
+    int argIdx = 0;
+    err |= clSetKernelArg(kc->bloom_h_kernel, argIdx++, sizeof(int),    &W);
+    err |= clSetKernelArg(kc->bloom_h_kernel, argIdx++, sizeof(int),    &H);
+    err |= clSetKernelArg(kc->bloom_h_kernel, argIdx++, sizeof(float),  &radius);
+    err |= clSetKernelArg(kc->bloom_h_kernel, argIdx++, sizeof(cl_mem), &inBuf);
+    err |= clSetKernelArg(kc->bloom_h_kernel, argIdx++, sizeof(cl_mem), &outBuf);
+    if (!checkErr(err, "clSetKernelArg bloom_h")) return;
+
+    size_t local[2]  = { 16, 16 };
+    size_t global[2] = {
+        ((size_t)W + local[0] - 1) / local[0] * local[0],
+        ((size_t)H + local[1] - 1) / local[1] * local[1]
+    };
+    clEnqueueNDRangeKernel(cmdQ, kc->bloom_h_kernel, 2, nullptr, global, local, 0, nullptr, nullptr);
+}
+
+extern "C" void RunDomeLensFisheyeBloomVKernel_CL(
+    void* p_CmdQ, int W, int H, float radius,
+    const float* bloom_h_in, const float* main_in, float* bloomed_out)
+{
+    cl_command_queue cmdQ = static_cast<cl_command_queue>(p_CmdQ);
+    KernelCache* kc = getOrBuildKernelCache(cmdQ);
+    if (!kc) return;
+
+    cl_mem bhBuf   = (cl_mem)bloom_h_in;
+    cl_mem mainBuf = (cl_mem)main_in;
+    cl_mem outBuf  = (cl_mem)bloomed_out;
+
+    cl_int err = 0;
+    int argIdx = 0;
+    err |= clSetKernelArg(kc->bloom_v_kernel, argIdx++, sizeof(int),    &W);
+    err |= clSetKernelArg(kc->bloom_v_kernel, argIdx++, sizeof(int),    &H);
+    err |= clSetKernelArg(kc->bloom_v_kernel, argIdx++, sizeof(float),  &radius);
+    err |= clSetKernelArg(kc->bloom_v_kernel, argIdx++, sizeof(cl_mem), &bhBuf);
+    err |= clSetKernelArg(kc->bloom_v_kernel, argIdx++, sizeof(cl_mem), &mainBuf);
+    err |= clSetKernelArg(kc->bloom_v_kernel, argIdx++, sizeof(cl_mem), &outBuf);
+    if (!checkErr(err, "clSetKernelArg bloom_v")) return;
+
+    size_t local[2]  = { 16, 16 };
+    size_t global[2] = {
+        ((size_t)W + local[0] - 1) / local[0] * local[0],
+        ((size_t)H + local[1] - 1) / local[1] * local[1]
+    };
+    clEnqueueNDRangeKernel(cmdQ, kc->bloom_v_kernel, 2, nullptr, global, local, 0, nullptr, nullptr);
 }
