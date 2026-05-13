@@ -12,7 +12,7 @@
   </ItemGroup>
   <PropertyGroup Label="Globals">
     <ProjectGuid>{B772DB00-501D-4211-9F95-EECD75AAF994}</ProjectGuid>
-    <RootNamespace>DomeLensFisheye</RootNamespace>
+    <RootNamespace>DomeLens</RootNamespace>
     <Keyword>Win32Proj</Keyword>
   </PropertyGroup>
   <Import Project="$(VCTargetsPath)\Microsoft.Cpp.Default.props" />
@@ -81,9 +81,9 @@
     </Link>
     <PostBuildEvent>
       <Message>Creating bundle...</Message>
-      <Command>if not exist "$(OutDir)DomeLensFisheye.ofx.bundle\Contents\Resources" mkdir "$(OutDir)DomeLensFisheye.ofx.bundle\Contents\Resources"
-if not exist "$(OutDir)DomeLensFisheye.ofx.bundle\Contents\Win64" mkdir "$(OutDir)DomeLensFisheye.ofx.bundle\Contents\Win64"
-copy /Y "$(TargetPath)" /B "$(OutDir)DomeLensFisheye.ofx.bundle\Contents\Win64\DomeLensFisheye.ofx" /B
+      <Command>if not exist "$(OutDir)DomeLens.ofx.bundle\Contents\Resources" mkdir "$(OutDir)DomeLens.ofx.bundle\Contents\Resources"
+if not exist "$(OutDir)DomeLens.ofx.bundle\Contents\Win64" mkdir "$(OutDir)DomeLens.ofx.bundle\Contents\Win64"
+copy /Y "$(TargetPath)" /B "$(OutDir)DomeLens.ofx.bundle\Contents\Win64\DomeLens.ofx" /B
 </Command>
     </PostBuildEvent>
     <CudaCompile>
@@ -112,9 +112,9 @@ copy /Y "$(TargetPath)" /B "$(OutDir)DomeLensFisheye.ofx.bundle\Contents\Win64\D
     </Link>
     <PostBuildEvent>
       <Message>Creating bundle...</Message>
-      <Command>if not exist "$(OutDir)DomeLensFisheye.ofx.bundle\Contents\Resources" mkdir "$(OutDir)DomeLensFisheye.ofx.bundle\Contents\Resources"
-if not exist "$(OutDir)DomeLensFisheye.ofx.bundle\Contents\Win64" mkdir "$(OutDir)DomeLensFisheye.ofx.bundle\Contents\Win64"
-copy /Y "$(TargetPath)" /B "$(OutDir)DomeLensFisheye.ofx.bundle\Contents\Win64\DomeLensFisheye.ofx" /B
+      <Command>if not exist "$(OutDir)DomeLens.ofx.bundle\Contents\Resources" mkdir "$(OutDir)DomeLens.ofx.bundle\Contents\Resources"
+if not exist "$(OutDir)DomeLens.ofx.bundle\Contents\Win64" mkdir "$(OutDir)DomeLens.ofx.bundle\Contents\Win64"
+copy /Y "$(TargetPath)" /B "$(OutDir)DomeLens.ofx.bundle\Contents\Win64\DomeLens.ofx" /B
 </Command>
     </PostBuildEvent>
     <CudaCompile>
