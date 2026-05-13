@@ -238,17 +238,24 @@ __kernel void DomeLensMainKernel(
     }
 
     float inv = 1.0f / (float)samples;
-    R *= inv; G *= inv; B *= inv; A *= inv;
+    R *= inv; G *= inv; B *= inv;
+    float A_sphere = A * inv;
 
+    // Porter-Duff "over": refracted (premult by A_sphere) over original input
+    // (input is already premultiplied). Outside sphere -> original pixel passes through.
     int outIdx = (y * W + x) * 4;
-    output[outIdx + 0] = R * A;
-    output[outIdx + 1] = G * A;
-    output[outIdx + 2] = B * A;
-    output[outIdx + 3] = A;
+    float origR = input[outIdx + 0];
+    float origG = input[outIdx + 1];
+    float origB = input[outIdx + 2];
+    float origA = input[outIdx + 3];
+    float invSphere = 1.0f - A_sphere;
+    output[outIdx + 0] = R * A_sphere + invSphere * origR;
+    output[outIdx + 1] = G * A_sphere + invSphere * origG;
+    output[outIdx + 2] = B * A_sphere + invSphere * origB;
+    output[outIdx + 3] = A_sphere   + invSphere * origA;
 
-    // luma *= A so outside-sphere pixels (A=0) contribute zero highlight — matches
-    // Fusion v1.13 where Glow's input is the EdgeFX premultiplied RGBA buffer.
-    float luma = (0.299f * R + 0.587f * G + 0.114f * B) * A;
+    // luma *= A_sphere so outside-sphere pixels (A_sphere=0) contribute zero highlight.
+    float luma = (0.299f * R + 0.587f * G + 0.114f * B) * A_sphere;
     float soft = bloom_threshold_softknee(luma, bloomThreshold, 0.5f);
     float u_center = ((float)x + 0.5f) / (float)W;
     float v_center = ((float)y + 0.5f) / (float)H;

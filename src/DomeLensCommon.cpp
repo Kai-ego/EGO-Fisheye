@@ -353,20 +353,29 @@ void DomeLensProcessor::cpuMainPass(OfxRectI win, int W, int H, float s1, float 
             }
 
             float inv = (samples > 0) ? 1.0f / (float)samples : 0.0f;
-            R *= inv; G *= inv; B *= inv; A *= inv;
+            R *= inv; G *= inv; B *= inv;
+            float A_sphere = A * inv;
 
-            // Pre-mult RGBA output
-            dstRow[0] = R * A;
-            dstRow[1] = G * A;
-            dstRow[2] = B * A;
-            dstRow[3] = A;
+            // Porter-Duff "over": refracted (premult by A_sphere) over original input.
+            // Outside sphere (A_sphere=0) -> original pixel passes through; inside (=1)
+            // -> full refraction; edge -> smooth lerp.
+            size_t inIdx = ((size_t)y * W + (size_t)x) * 4;
+            float origR = src[inIdx + 0];
+            float origG = src[inIdx + 1];
+            float origB = src[inIdx + 2];
+            float origA = src[inIdx + 3];
+            float invSphere = 1.0f - A_sphere;
+            dstRow[0] = R * A_sphere + invSphere * origR;
+            dstRow[1] = G * A_sphere + invSphere * origG;
+            dstRow[2] = B * A_sphere + invSphere * origB;
+            dstRow[3] = A_sphere   + invSphere * origA;
             dstRow += 4;
 
-            // Highlight extraction (only if requested)
-            // luma *= A so outside-sphere pixels (A=0) contribute zero highlight — matches
-            // Fusion v1.13 where Glow's input is the EdgeFX premultiplied RGBA buffer.
+            // Highlight extraction (only if requested).
+            // luma *= A_sphere so only sphere pixels contribute; bloom stays sphere-local
+            // even though the main output is now composited over original.
             if (hl_out != nullptr) {
-                float luma = (0.299f * R + 0.587f * G + 0.114f * B) * A;
+                float luma = (0.299f * R + 0.587f * G + 0.114f * B) * A_sphere;
                 float soft = bloom_threshold_softknee(luma, _bthresh, 0.5f);
                 float edgeMask = compute_band_gate(radial_center, _ew);
                 float hl = soft * edgeMask * edgeMask * _ehl;
