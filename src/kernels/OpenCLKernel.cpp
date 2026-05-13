@@ -330,15 +330,31 @@ static KernelCache* getOrBuildKernelCache(cl_command_queue cmdQ) {
     const char* src = kDomeLensFisheyeOpenCLSource;
     cl_program prog = clCreateProgramWithSource(ctx, 1, &src, nullptr, &err);
     if (!checkErr(err, "clCreateProgramWithSource")) return nullptr;
+
     err = clBuildProgram(prog, 1, &dev, "-cl-fast-relaxed-math -cl-mad-enable", nullptr, nullptr);
-    if (!checkErr(err, "clBuildProgram")) return nullptr;
+    if (!checkErr(err, "clBuildProgram")) {
+        clReleaseProgram(prog);
+        return nullptr;
+    }
 
     cl_kernel main_k = clCreateKernel(prog, "DomeLensFisheyeMainKernel", &err);
-    if (!checkErr(err, "clCreateKernel main")) return nullptr;
+    if (!checkErr(err, "clCreateKernel main")) {
+        clReleaseProgram(prog);
+        return nullptr;
+    }
     cl_kernel bh_k = clCreateKernel(prog, "DomeLensFisheyeBloomHKernel", &err);
-    if (!checkErr(err, "clCreateKernel bloom_h")) return nullptr;
+    if (!checkErr(err, "clCreateKernel bloom_h")) {
+        clReleaseKernel(main_k);
+        clReleaseProgram(prog);
+        return nullptr;
+    }
     cl_kernel bv_k = clCreateKernel(prog, "DomeLensFisheyeBloomVKernel", &err);
-    if (!checkErr(err, "clCreateKernel bloom_v")) return nullptr;
+    if (!checkErr(err, "clCreateKernel bloom_v")) {
+        clReleaseKernel(bh_k);
+        clReleaseKernel(main_k);
+        clReleaseProgram(prog);
+        return nullptr;
+    }
 
     KernelCache kc { prog, main_k, bh_k, bv_k };
     auto inserted = g_cache.emplace(cmdQ, kc);

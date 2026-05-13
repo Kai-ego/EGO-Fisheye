@@ -281,7 +281,11 @@ void DomeLensFisheyeProcessor::cpuMainPass(OfxRectI win, int W, int H, float s1,
         for (int x = win.x1; x < win.x2; ++x) {
             float R = 0, G = 0, B = 0, A = 0;
             int samples = 0;
-            float radial_center = 0.0f;
+
+            // Pixel-centre radial for highlight extraction (independent of jitter to match GPU).
+            float u_center = ((float)x + 0.5f) / (float)W;
+            float v_center = ((float)y + 0.5f) / (float)H;
+            float radial_center = compute_radial(u_center, v_center, s1, s2, _vrad);
 
             for (int jy = 0; jy < jitterN; ++jy) {
                 float subY = (float)y + jHalf + (float)jy * jStep;
@@ -292,7 +296,6 @@ void DomeLensFisheyeProcessor::cpuMainPass(OfxRectI win, int W, int H, float s1,
                     float u = subX / (float)W;
 
                     float radial = compute_radial(u, v, s1, s2, _vrad);
-                    if (jy == 0 && jx == 0) radial_center = radial;
                     float theta  = compute_theta(u, v);
 
                     float projR = fisheye_project(radial, _fov);
@@ -365,6 +368,7 @@ void DomeLensFisheyeProcessor::cpuBloomH(int W, int H, float radius, const float
     int R = (int)ceilf(radius);
     float sigma = radius / 3.0f;
     for (int y = 0; y < H; ++y) {
+        if (_effect.abort()) break;
         for (int x = 0; x < W; ++x) {
             float sum = 0.0f, wsum = 0.0f;
             for (int i = -R; i <= R; ++i) {

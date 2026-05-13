@@ -101,7 +101,7 @@ __global__ void DomeLensFisheyeMainKernel(
     float r_center = compute_radial(u_center, v_center, s1, s2, vrad);
     float edgeMask = compute_band_gate(r_center, ew);
     float hl = soft * edgeMask * edgeMask * edgeHighlight;
-    highlight_out[y * W + x] = hl;
+    highlight_out[(size_t)y * W + x] = hl;
 }
 
 extern "C" void RunDomeLensFisheyeMainKernel(
@@ -137,10 +137,10 @@ __global__ void DomeLensFisheyeBloomHKernel(
         int xx = x + i;
         if (xx < 0 || xx >= W) continue;
         float w = gaussian_weight((float)i, sigma);
-        sum += highlight_in[y * W + xx] * w;
+        sum += highlight_in[(size_t)y * W + xx] * w;
         wsum += w;
     }
-    h_out[y * W + x] = (wsum > 1e-6f) ? sum / wsum : 0.0f;
+    h_out[(size_t)y * W + x] = (wsum > 1e-6f) ? sum / wsum : 0.0f;
 }
 
 extern "C" void RunDomeLensFisheyeBloomHKernel(
@@ -170,12 +170,12 @@ __global__ void DomeLensFisheyeBloomVKernel(
         int yy = y + j;
         if (yy < 0 || yy >= H) continue;
         float w = gaussian_weight((float)j, sigma);
-        sum += bloom_h_in[yy * W + x] * w;
+        sum += bloom_h_in[(size_t)yy * W + x] * w;
         wsum += w;
     }
     float bloom_v = (wsum > 1e-6f) ? sum / wsum : 0.0f;
 
-    int idx = (y * W + x) * 4;
+    size_t idx = ((size_t)y * W + x) * 4;
     bloomed_out[idx + 0] = main_in[idx + 0] + bloom_v;
     bloomed_out[idx + 1] = main_in[idx + 1] + bloom_v;
     bloomed_out[idx + 2] = main_in[idx + 2] + bloom_v;
