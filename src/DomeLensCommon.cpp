@@ -1,4 +1,4 @@
-#include "DomeLensFisheye.h"
+#include "DomeLensCommon.h"
 
 #include <stdio.h>
 #include <cmath>
@@ -15,136 +15,27 @@
 #include <CL/cl.h>
 #include <cuda_runtime.h>
 
-// CUDA backend
-extern "C" void RunDomeLensFisheyeMainKernel(
-    void* p_Stream, int W, int H,
-    float fov, float vrad,
-    float ew, float es, float er, float ed,
-    float edgeBlur, float edgeHighlight, float bloomThreshold,
-    int samplingMode, int superSample,
-    const float* input, float* output, float* highlight_out);
-
-extern "C" void RunDomeLensFisheyeBloomHKernel(
-    void* p_Stream, int W, int H, float radius,
-    const float* highlight_in, float* h_out);
-
-extern "C" void RunDomeLensFisheyeBloomVKernel(
-    void* p_Stream, int W, int H, float radius,
-    const float* bloom_h_in, const float* main_in, float* bloomed_out);
-
-// OpenCL backend
-extern "C" void RunDomeLensFisheyeMainKernel_CL(
-    void* p_CmdQ, int W, int H,
-    float fov, float vrad,
-    float ew, float es, float er, float ed,
-    float edgeBlur, float edgeHighlight, float bloomThreshold,
-    int samplingMode, int superSample,
-    const float* input, float* output, float* highlight_out);
-
-extern "C" void RunDomeLensFisheyeBloomHKernel_CL(
-    void* p_CmdQ, int W, int H, float radius,
-    const float* highlight_in, float* h_out);
-
-extern "C" void RunDomeLensFisheyeBloomVKernel_CL(
-    void* p_CmdQ, int W, int H, float radius,
-    const float* bloom_h_in, const float* main_in, float* bloomed_out);
-
-// Spread kernels (CUDA)
-extern "C" void RunDomeLensFisheyeSpreadHKernel(
-    void* p_Stream, int W, int H, float radius,
-    const float* bloomed_in, float* spread_h_out);
-
-extern "C" void RunDomeLensFisheyeSpreadVKernel(
-    void* p_Stream, int W, int H, float radius, float vrad, float edgeSpread,
-    const float* spread_h_in, const float* bloomed_in, float* dst_out);
-
-// Spread kernels (OpenCL)
-extern "C" void RunDomeLensFisheyeSpreadHKernel_CL(
-    void* p_CmdQ, int W, int H, float radius,
-    const float* bloomed_in, float* spread_h_out);
-
-extern "C" void RunDomeLensFisheyeSpreadVKernel_CL(
-    void* p_CmdQ, int W, int H, float radius, float vrad, float edgeSpread,
-    const float* spread_h_in, const float* bloomed_in, float* dst_out);
-
-#define kPluginName        "Dome Lens - Fisheye"
-#define kPluginGrouping    "DomeLens"
-#define kPluginDescription "Fisheye lens distortion with edge refraction, spectral chromatic aberration, and Lanczos4 sampling."
-#define kPluginIdentifier  "com.vibecoding.domelens.fisheye"
-#define kPluginVersionMajor 1
-#define kPluginVersionMinor 1
-
-#define kSupportsTiles false
-#define kSupportsMultiResolution false
-#define kSupportsMultipleClipPARs false
-
-// Parameter IDs (stable, used by Resolve to identify keyframes/automation)
-#define kParamFov            "fov"
-#define kParamViewRadius     "viewRadius"
-#define kParamEdgeWidth      "edgeWidth"
-#define kParamEdgeSoftness   "edgeSoftness"
-#define kParamEdgeRefraction "edgeRefraction"
-#define kParamEdgeDispersion "edgeDispersion"
-#define kParamEdgeBlur        "edgeBlur"
-#define kParamEdgeSpread      "edgeSpread"
-#define kParamSpreadRadius    "spreadRadius"
-#define kParamEdgeHighlight   "edgeHighlight"
-#define kParamBloomThreshold  "bloomThreshold"
-#define kParamSamplingMode   "samplingMode"
-#define kParamSuperSample    "superSample"
-
+////////////////////////////////////////////////////////////////////////////////
+// DomeLensProcessor implementation
 ////////////////////////////////////////////////////////////////////////////////
 
-class DomeLensFisheyeProcessor : public OFX::ImageProcessor
-{
-public:
-    explicit DomeLensFisheyeProcessor(OFX::ImageEffect& p_Instance);
-
-    virtual void processImagesCUDA() override;
-    virtual void processImagesOpenCL() override;
-    virtual void multiThreadProcessImages(OfxRectI p_ProcWindow) override;
-
-    void setSrcImg(OFX::Image* p_SrcImg);
-    void setParams(float fov, float viewRadius,
-                   float edgeWidth, float edgeSoft, float edgeRefr, float edgeDisp,
-                   float edgeBlur, float edgeSpread, float spreadRadius,
-                   float edgeHighlight, float bloomThreshold,
-                   int samplingMode, int superSample);
-
-private:
-    OFX::Image* _srcImg;
-    float _fov, _vrad;
-    float _ew, _es, _er, _ed;
-    float _eblur, _espread, _sradius, _ehl, _bthresh;
-    int   _samplingMode, _superSample;
-
-    void cpuMainPass(OfxRectI win, int W, int H, float s1, float s2,
-                     const float* src, float* hl_out, bool write_main, float* main_out = nullptr);
-    void cpuBloomH(int W, int H, float radius, const float* hl_in, float* h_out);
-    void cpuBloomVComposite(OfxRectI win, int W, int H, float radius,
-                            const float* bloom_h_in, const float* main_in);
-    void cpuSpreadH(int W, int H, float radius, const float* bloomed_in, float* spread_h_out);
-    void cpuSpreadVComposite(OfxRectI win, int W, int H, float radius, float vrad,
-                             const float* spread_h_in, const float* bloomed_in);
-};
-
-DomeLensFisheyeProcessor::DomeLensFisheyeProcessor(OFX::ImageEffect& p_Instance)
+DomeLensProcessor::DomeLensProcessor(OFX::ImageEffect& p_Instance)
     : OFX::ImageProcessor(p_Instance), _srcImg(nullptr),
-      _fov(170.f), _vrad(0.85f),
+      _projectionMode(0), _projAmount(170.f), _vrad(0.85f),
       _ew(0.05f), _es(0.02f), _er(0.3f), _ed(1.f),
       _eblur(0.3f), _espread(0.0f), _sradius(15.f), _ehl(0.3f), _bthresh(0.7f),
       _samplingMode(2), _superSample(0)
 {}
 
-void DomeLensFisheyeProcessor::setSrcImg(OFX::Image* p_SrcImg) { _srcImg = p_SrcImg; }
+void DomeLensProcessor::setSrcImg(OFX::Image* p_SrcImg) { _srcImg = p_SrcImg; }
 
-void DomeLensFisheyeProcessor::setParams(float fov, float viewRadius,
-                                         float edgeWidth, float edgeSoft, float edgeRefr, float edgeDisp,
-                                         float edgeBlur, float edgeSpread, float spreadRadius,
-                                         float edgeHighlight, float bloomThreshold,
-                                         int samplingMode, int superSample)
+void DomeLensProcessor::setParams(int projectionMode, float projAmount, float viewRadius,
+                                  float edgeWidth, float edgeSoft, float edgeRefr, float edgeDisp,
+                                  float edgeBlur, float edgeSpread, float spreadRadius,
+                                  float edgeHighlight, float bloomThreshold,
+                                  int samplingMode, int superSample)
 {
-    _fov = fov; _vrad = viewRadius;
+    _projectionMode = projectionMode; _projAmount = projAmount; _vrad = viewRadius;
     _ew = edgeWidth; _es = edgeSoft; _er = edgeRefr; _ed = edgeDisp;
     _eblur = edgeBlur; _espread = edgeSpread; _sradius = spreadRadius;
     _ehl = edgeHighlight; _bthresh = bloomThreshold;
@@ -153,7 +44,7 @@ void DomeLensFisheyeProcessor::setParams(float fov, float viewRadius,
 
 ////////////////////////////////////////////////////////////////////////////////
 
-void DomeLensFisheyeProcessor::processImagesCUDA()
+void DomeLensProcessor::processImagesCUDA()
 {
     OfxRectI bounds = _srcImg->getBounds();
     const int W = bounds.x2 - bounds.x1;
@@ -171,7 +62,7 @@ void DomeLensFisheyeProcessor::processImagesCUDA()
         cudaMalloc((void**)&hl_dummy, totalPixels * sizeof(float));
         RunDomeLensFisheyeMainKernel(
             _pCudaStream, W, H,
-            _fov, _vrad, _ew, _es, _er, _ed,
+            _projAmount, _vrad, _ew, _es, _er, _ed,
             _eblur, _ehl, _bthresh,
             _samplingMode, _superSample,
             in, out, hl_dummy);
@@ -187,7 +78,7 @@ void DomeLensFisheyeProcessor::processImagesCUDA()
 
     RunDomeLensFisheyeMainKernel(
         _pCudaStream, W, H,
-        _fov, _vrad, _ew, _es, _er, _ed,
+        _projAmount, _vrad, _ew, _es, _er, _ed,
         _eblur, _ehl, _bthresh,
         _samplingMode, _superSample,
         in, main_buf, hl_buf);
@@ -231,7 +122,7 @@ void DomeLensFisheyeProcessor::processImagesCUDA()
     if (bloomed_buf) cudaFree(bloomed_buf);
 }
 
-void DomeLensFisheyeProcessor::processImagesOpenCL()
+void DomeLensProcessor::processImagesOpenCL()
 {
     OfxRectI bounds = _srcImg->getBounds();
     const int W = bounds.x2 - bounds.x1;
@@ -252,7 +143,7 @@ void DomeLensFisheyeProcessor::processImagesOpenCL()
         cl_mem hl_dummy = clCreateBuffer(ctx, CL_MEM_READ_WRITE, totalPixels * sizeof(float), nullptr, nullptr);
         RunDomeLensFisheyeMainKernel_CL(
             _pOpenCLCmdQ, W, H,
-            _fov, _vrad, _ew, _es, _er, _ed,
+            _projAmount, _vrad, _ew, _es, _er, _ed,
             _eblur, _ehl, _bthresh,
             _samplingMode, _superSample,
             in, out, (float*)hl_dummy);
@@ -265,7 +156,7 @@ void DomeLensFisheyeProcessor::processImagesOpenCL()
 
     RunDomeLensFisheyeMainKernel_CL(
         _pOpenCLCmdQ, W, H,
-        _fov, _vrad, _ew, _es, _er, _ed,
+        _projAmount, _vrad, _ew, _es, _er, _ed,
         _eblur, _ehl, _bthresh,
         _samplingMode, _superSample,
         in, (float*)main_buf, (float*)hl_buf);
@@ -308,7 +199,7 @@ void DomeLensFisheyeProcessor::processImagesOpenCL()
     if (bloomed_buf) clReleaseMemObject(bloomed_buf);
 }
 
-void DomeLensFisheyeProcessor::multiThreadProcessImages(OfxRectI p_ProcWindow)
+void DomeLensProcessor::multiThreadProcessImages(OfxRectI p_ProcWindow)
 {
     OfxRectI bounds = _srcImg->getBounds();
     const int W = bounds.x2 - bounds.x1;
@@ -383,8 +274,8 @@ void DomeLensFisheyeProcessor::multiThreadProcessImages(OfxRectI p_ProcWindow)
     cpuSpreadVComposite(p_ProcWindow, W, H, _sradius, _vrad, spread_h_buf.data(), spread_input);
 }
 
-void DomeLensFisheyeProcessor::cpuMainPass(OfxRectI win, int W, int H, float s1, float s2,
-                                           const float* src, float* hl_out, bool write_main, float* main_out)
+void DomeLensProcessor::cpuMainPass(OfxRectI win, int W, int H, float s1, float s2,
+                                    const float* src, float* hl_out, bool write_main, float* main_out)
 {
     const int jitterN = (_superSample == 0) ? 1 : (_superSample == 1 ? 2 : 4);
     const float jStep = 1.0f / (float)jitterN;
@@ -416,7 +307,7 @@ void DomeLensFisheyeProcessor::cpuMainPass(OfxRectI win, int W, int H, float s1,
                     float radial = compute_radial(u, v, s1, s2, _vrad);
                     float theta  = compute_theta(u, v);
 
-                    float projR = fisheye_project(radial, _fov);
+                    float projR = fisheye_project(radial, _projAmount);
                     float bandT = compute_band_gate(radial, _ew);
                     float refrR = projR + bandT * _er * 0.05f;
 
@@ -483,7 +374,7 @@ void DomeLensFisheyeProcessor::cpuMainPass(OfxRectI win, int W, int H, float s1,
     }
 }
 
-void DomeLensFisheyeProcessor::cpuBloomH(int W, int H, float radius, const float* hl_in, float* h_out)
+void DomeLensProcessor::cpuBloomH(int W, int H, float radius, const float* hl_in, float* h_out)
 {
     int R = (int)ceilf(radius);
     float sigma = radius / 3.0f;
@@ -503,8 +394,8 @@ void DomeLensFisheyeProcessor::cpuBloomH(int W, int H, float radius, const float
     }
 }
 
-void DomeLensFisheyeProcessor::cpuBloomVComposite(OfxRectI win, int W, int H, float radius,
-                                                  const float* bloom_h_in, const float* main_in)
+void DomeLensProcessor::cpuBloomVComposite(OfxRectI win, int W, int H, float radius,
+                                           const float* bloom_h_in, const float* main_in)
 {
     int R = (int)ceilf(radius);
     float sigma = radius / 3.0f;
@@ -532,8 +423,8 @@ void DomeLensFisheyeProcessor::cpuBloomVComposite(OfxRectI win, int W, int H, fl
     }
 }
 
-void DomeLensFisheyeProcessor::cpuSpreadH(int W, int H, float radius,
-                                          const float* bloomed_in, float* spread_h_out)
+void DomeLensProcessor::cpuSpreadH(int W, int H, float radius,
+                                   const float* bloomed_in, float* spread_h_out)
 {
     int R = (int)ceilf(radius);
     float sigma = radius / 3.0f;
@@ -562,8 +453,8 @@ void DomeLensFisheyeProcessor::cpuSpreadH(int W, int H, float radius,
     }
 }
 
-void DomeLensFisheyeProcessor::cpuSpreadVComposite(OfxRectI win, int W, int H, float radius, float vrad,
-                                                   const float* spread_h_in, const float* bloomed_in)
+void DomeLensProcessor::cpuSpreadVComposite(OfxRectI win, int W, int H, float radius, float vrad,
+                                            const float* spread_h_in, const float* bloomed_in)
 {
     int R = (int)ceilf(radius);
     float sigma = radius / 3.0f;
@@ -605,166 +496,13 @@ void DomeLensFisheyeProcessor::cpuSpreadVComposite(OfxRectI win, int W, int H, f
 }
 
 ////////////////////////////////////////////////////////////////////////////////
-
-class DomeLensFisheyePlugin : public OFX::ImageEffect
-{
-public:
-    explicit DomeLensFisheyePlugin(OfxImageEffectHandle p_Handle);
-    virtual void render(const OFX::RenderArguments& p_Args) override;
-
-private:
-    void setupAndProcess(DomeLensFisheyeProcessor& p_Proc, const OFX::RenderArguments& p_Args);
-
-    OFX::Clip* _dstClip;
-    OFX::Clip* _srcClip;
-    OFX::DoubleParam* _fov;
-    OFX::DoubleParam* _viewRadius;
-    OFX::DoubleParam* _edgeWidth;
-    OFX::DoubleParam* _edgeSoft;
-    OFX::DoubleParam* _edgeRefr;
-    OFX::DoubleParam* _edgeDisp;
-    OFX::DoubleParam* _edgeBlur;
-    OFX::DoubleParam* _edgeSpread;
-    OFX::DoubleParam* _spreadRadius;
-    OFX::DoubleParam* _edgeHighlight;
-    OFX::DoubleParam* _bloomThreshold;
-    OFX::ChoiceParam* _samplingMode;
-    OFX::ChoiceParam* _superSample;
-};
-
-DomeLensFisheyePlugin::DomeLensFisheyePlugin(OfxImageEffectHandle p_Handle)
-    : OFX::ImageEffect(p_Handle)
-{
-    _dstClip = fetchClip(kOfxImageEffectOutputClipName);
-    _srcClip = fetchClip(kOfxImageEffectSimpleSourceClipName);
-
-    _fov         = fetchDoubleParam(kParamFov);
-    _viewRadius  = fetchDoubleParam(kParamViewRadius);
-    _edgeWidth   = fetchDoubleParam(kParamEdgeWidth);
-    _edgeSoft    = fetchDoubleParam(kParamEdgeSoftness);
-    _edgeRefr    = fetchDoubleParam(kParamEdgeRefraction);
-    _edgeDisp    = fetchDoubleParam(kParamEdgeDispersion);
-    _edgeBlur        = fetchDoubleParam(kParamEdgeBlur);
-    _edgeSpread      = fetchDoubleParam(kParamEdgeSpread);
-    _spreadRadius    = fetchDoubleParam(kParamSpreadRadius);
-    _edgeHighlight   = fetchDoubleParam(kParamEdgeHighlight);
-    _bloomThreshold  = fetchDoubleParam(kParamBloomThreshold);
-    _samplingMode = fetchChoiceParam(kParamSamplingMode);
-    _superSample  = fetchChoiceParam(kParamSuperSample);
-}
-
-void DomeLensFisheyePlugin::render(const OFX::RenderArguments& p_Args)
-{
-    if (_dstClip->getPixelDepth() != OFX::eBitDepthFloat ||
-        _dstClip->getPixelComponents() != OFX::ePixelComponentRGBA) {
-        OFX::throwSuiteStatusException(kOfxStatErrUnsupported);
-    }
-    DomeLensFisheyeProcessor proc(*this);
-    setupAndProcess(proc, p_Args);
-}
-
-void DomeLensFisheyePlugin::setupAndProcess(DomeLensFisheyeProcessor& p_Proc,
-                                            const OFX::RenderArguments& p_Args)
-{
-    std::unique_ptr<OFX::Image> dst(_dstClip->fetchImage(p_Args.time));
-    std::unique_ptr<OFX::Image> src(_srcClip->fetchImage(p_Args.time));
-
-    double fov, vrad, ew, es, er, ed;
-    double eblur, espread, sradius, ehl, bthresh;
-    _fov->getValueAtTime(p_Args.time, fov);
-    _viewRadius->getValueAtTime(p_Args.time, vrad);
-    _edgeWidth->getValueAtTime(p_Args.time, ew);
-    _edgeSoft->getValueAtTime(p_Args.time, es);
-    _edgeRefr->getValueAtTime(p_Args.time, er);
-    _edgeDisp->getValueAtTime(p_Args.time, ed);
-    _edgeBlur->getValueAtTime(p_Args.time, eblur);
-    _edgeSpread->getValueAtTime(p_Args.time, espread);
-    _spreadRadius->getValueAtTime(p_Args.time, sradius);
-    _edgeHighlight->getValueAtTime(p_Args.time, ehl);
-    _bloomThreshold->getValueAtTime(p_Args.time, bthresh);
-
-    int samplingMode = 0;
-    int superSample  = 0;
-    _samplingMode->getValueAtTime(p_Args.time, samplingMode);
-    _superSample->getValueAtTime(p_Args.time, superSample);
-
-    p_Proc.setParams((float)fov, (float)vrad,
-                     (float)ew, (float)es, (float)er, (float)ed,
-                     (float)eblur, (float)espread, (float)sradius,
-                     (float)ehl, (float)bthresh,
-                     samplingMode, superSample);
-    p_Proc.setDstImg(dst.get());
-    p_Proc.setSrcImg(src.get());
-    p_Proc.setRenderWindow(p_Args.renderWindow);
-    p_Proc.setGPURenderArgs(p_Args);   // populates _pCudaStream, _pOpenCLCmdQ, _isEnabledCudaRender, _isEnabledOpenCLRender
-    p_Proc.process();
-}
-
+// describeCommonParams — adds View Radius (to lensPage) plus the Edge / Glow /
+// Quality pages and their params. Lifted verbatim from the v1.1 monolith.
 ////////////////////////////////////////////////////////////////////////////////
 
-using namespace OFX;
-
-DomeLensFisheyeFactory::DomeLensFisheyeFactory()
-    : OFX::PluginFactoryHelper<DomeLensFisheyeFactory>(kPluginIdentifier, kPluginVersionMajor, kPluginVersionMinor)
+void describeCommonParams(OFX::ImageEffectDescriptor& p_Desc, OFX::PageParamDescriptor* lensPage)
 {
-}
-
-void DomeLensFisheyeFactory::describe(OFX::ImageEffectDescriptor& p_Desc)
-{
-    p_Desc.setLabels(kPluginName, kPluginName, kPluginName);
-    p_Desc.setPluginGrouping(kPluginGrouping);
-    p_Desc.setPluginDescription(kPluginDescription);
-
-    p_Desc.addSupportedContext(OFX::eContextFilter);
-    p_Desc.addSupportedContext(OFX::eContextGeneral);
-    p_Desc.addSupportedBitDepth(OFX::eBitDepthFloat);
-
-    p_Desc.setSingleInstance(false);
-    p_Desc.setHostFrameThreading(false);
-    p_Desc.setSupportsMultiResolution(false);
-    p_Desc.setSupportsTiles(false);
-    p_Desc.setTemporalClipAccess(false);
-    p_Desc.setRenderTwiceAlways(false);
-    p_Desc.setSupportsMultipleClipPARs(false);
-    p_Desc.setSupportsMultipleClipDepths(false);
-    p_Desc.setRenderThreadSafety(OFX::eRenderFullySafe);
-
-    // GPU support
-    p_Desc.setSupportsOpenCLRender(true);
-#ifndef __APPLE__
-    p_Desc.setSupportsCudaRender(true);
-    p_Desc.setSupportsCudaStream(true);
-#endif
-    // Metal left for v2
-    p_Desc.setNoSpatialAwareness(false);
-}
-
-void DomeLensFisheyeFactory::describeInContext(OFX::ImageEffectDescriptor& p_Desc, OFX::ContextEnum /*p_Context*/)
-{
-    // Input/output clips
-    OFX::ClipDescriptor* srcClip = p_Desc.defineClip(kOfxImageEffectSimpleSourceClipName);
-    srcClip->addSupportedComponent(OFX::ePixelComponentRGBA);
-    srcClip->setTemporalClipAccess(false);
-    srcClip->setSupportsTiles(false);
-    srcClip->setIsMask(false);
-
-    OFX::ClipDescriptor* dstClip = p_Desc.defineClip(kOfxImageEffectOutputClipName);
-    dstClip->addSupportedComponent(OFX::ePixelComponentRGBA);
-    dstClip->setSupportsTiles(false);
-
-    // ---- Page: Lens ----
-    OFX::PageParamDescriptor* lensPage = p_Desc.definePageParam("Lens");
-    {
-        OFX::DoubleParamDescriptor* p = p_Desc.defineDoubleParam(kParamFov);
-        p->setLabels("FOV", "FOV", "FOV");
-        p->setHint("Fisheye field of view in degrees.");
-        p->setDefault(170.0);
-        p->setRange(90.0, 179.0);
-        p->setDisplayRange(90.0, 179.0);
-        p->setIncrement(1.0);
-        p->setDoubleType(OFX::eDoubleTypeAngle);
-        lensPage->addChild(*p);
-    }
+    // View Radius (on Lens page, after the caller's first param)
     {
         OFX::DoubleParamDescriptor* p = p_Desc.defineDoubleParam(kParamViewRadius);
         p->setLabels("View Radius", "View Radius", "View Radius");
@@ -775,6 +513,7 @@ void DomeLensFisheyeFactory::describeInContext(OFX::ImageEffectDescriptor& p_Des
         p->setIncrement(0.01);
         lensPage->addChild(*p);
     }
+
     // ---- Page: Edge ----
     OFX::PageParamDescriptor* edgePage = p_Desc.definePageParam("Edge");
     {
@@ -895,13 +634,14 @@ void DomeLensFisheyeFactory::describeInContext(OFX::ImageEffectDescriptor& p_Des
     }
 }
 
-OFX::ImageEffect* DomeLensFisheyeFactory::createInstance(OfxImageEffectHandle p_Handle, OFX::ContextEnum /*p_Context*/)
-{
-    return new DomeLensFisheyePlugin(p_Handle);
-}
+////////////////////////////////////////////////////////////////////////////////
+// Plugin registration. For Task 3 we only register the Fisheye factory; the
+// Sphere factory will be added in Task 5.
+////////////////////////////////////////////////////////////////////////////////
 
-void OFX::Plugin::getPluginIDs(PluginFactoryArray& p_FactoryArray)
+void OFX::Plugin::getPluginIDs(OFX::PluginFactoryArray& p_FactoryArray)
 {
-    static DomeLensFisheyeFactory factory;
-    p_FactoryArray.push_back(&factory);
+    static DomeLensFisheyeFactory fisheyeFactory;
+    p_FactoryArray.push_back(&fisheyeFactory);
+    // Sphere factory will be added in Task 5.
 }
