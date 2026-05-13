@@ -28,8 +28,7 @@ inline float sphere_project(float radial, float strength) {
     if (radial <= 0.0f) return 0.0f;
     if (radial >= 1.0f) return radial;
     float h = sqrt(1.0f - radial * radial);
-    float r_new = radial * (1.0f + strength * (1.0f - h));
-    return fmin(r_new, 2.5f);
+    return radial * (1.0f + strength * (1.0f - h));
 }
 
 inline float compute_band_gate(float radial, float ew) {
@@ -193,6 +192,9 @@ __kernel void DomeLensMainKernel(
             float projR = (projectionMode == 0)
                 ? fisheye_project(radial, projAmount)
                 : sphere_project(radial, projAmount);
+            // Cap projR so samples stay within the short-side square of the source.
+            float projR_max = 1.0f / max(vrad, 0.001f);
+            projR = min(projR, projR_max);
             float bandT = compute_band_gate(radial, ew);
             float refrR = projR + bandT * er * 0.05f;
             float rOff = -bandT * ed * 0.01f;

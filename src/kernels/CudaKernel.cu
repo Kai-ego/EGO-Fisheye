@@ -39,6 +39,11 @@ __global__ void DomeLensMainKernel(
             float projR = (projectionMode == 0)
                 ? fisheye_project(radial, projAmount)
                 : sphere_project(radial, projAmount);
+            // Cap projR so samples stay within the short-side square of the source.
+            // 1/vrad is the radial position of the short-side frame edge in our
+            // coord system, so refrR beyond this would sample outside the frame.
+            float projR_max = 1.0f / fmaxf(vrad, 0.001f);
+            projR = fminf(projR, projR_max);
             float bandT = compute_band_gate(radial, ew);
             float refrR = projR + bandT * er * 0.05f;
 

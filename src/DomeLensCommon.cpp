@@ -310,6 +310,9 @@ void DomeLensProcessor::cpuMainPass(OfxRectI win, int W, int H, float s1, float 
                     float projR = (_projectionMode == 0)
                         ? fisheye_project(radial, _projAmount)
                         : sphere_project(radial, _projAmount);
+                    // Cap projR so samples stay within the short-side square of the source.
+                    float projR_max = 1.0f / fmaxf(_vrad, 0.001f);
+                    projR = fminf(projR, projR_max);
                     float bandT = compute_band_gate(radial, _ew);
                     float refrR = projR + bandT * _er * 0.05f;
 

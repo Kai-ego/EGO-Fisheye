@@ -124,7 +124,7 @@ int main() {
     check("sphere_project r=0.5 strength=1",           sphere_project(0.5f, 1.0f), 0.5f * (1.0f + 1.0f * (1.0f - sqrtf(0.75f))), 1e-5f);
     check("sphere_project r=0.5 strength=0 identity",  sphere_project(0.5f, 0.0f), 0.5f, 1e-6f);
     check("sphere_project r=0.9 strength=1 edge push", sphere_project(0.9f, 1.0f), 0.9f * (1.0f + 1.0f * (1.0f - sqrtf(0.19f))), 1e-5f);
-    check("sphere_project r=0.99 strength=3 capped",   sphere_project(0.99f, 3.0f), 2.5f, 1e-5f);
+    check("sphere_project r=0.99 strength=3 uncapped", sphere_project(0.99f, 3.0f), 0.99f * (1.0f + 3.0f * (1.0f - sqrtf(0.0199f))), 1e-5f);
 
     if (g_failures == 0) {
         std::printf("\nAll math checks passed.\n");
