@@ -36,10 +36,13 @@
 #define kParamHaloThreshold   "haloThreshold"
 #define kParamHaloSpectral    "haloSpectral"
 
-// Preset diagonal FOV (degrees): 0 = iPhone Ultra Wide, 1 = iPhone Main, 2 = Custom.
+// Preset diagonal FOV (degrees): 0=iPhone Ultra Wide, 1=FF 16mm, 2=FF 18mm,
+// 3=iPhone Main / FF 24mm, 4=Custom. (Full-frame diag 43.27mm.)
 static float presetFovDeg(int lensIdx, float customFov) {
     if (lensIdx == 0) return 120.0f;
-    if (lensIdx == 1) return 84.0f;
+    if (lensIdx == 1) return 107.0f;
+    if (lensIdx == 2) return 100.0f;
+    if (lensIdx == 3) return 84.0f;
     return customFov;
 }
 
@@ -730,15 +733,17 @@ void GenFisheyeFactory::describeInContext(OFX::ImageEffectDescriptor& p_Desc, OF
     dstClip->addSupportedComponent(OFX::ePixelComponentRGBA);
     dstClip->setSupportsTiles(false);
 
-    // ---- Page: Lens ----
+    // ---- Page: Lens (projection + render quality) ----
     OFX::PageParamDescriptor* lensPage = p_Desc.definePageParam("Lens");
     {
         OFX::ChoiceParamDescriptor* c = p_Desc.defineChoiceParam(kParamSourceLens);
         c->setLabels("Source Lens", "Source Lens", "Source Lens");
         c->setHint("Diagonal field of view of the source footage. Used to reproject correctly.");
-        c->appendOption("iPhone Ultra Wide (120 deg)"); // 0
-        c->appendOption("iPhone Main (84 deg)");        // 1
-        c->appendOption("Custom");                      // 2
+        c->appendOption("iPhone Ultra Wide (120 deg)");    // 0
+        c->appendOption("Full-frame 16mm (107 deg)");      // 1
+        c->appendOption("Full-frame 18mm (100 deg)");      // 2
+        c->appendOption("iPhone Main / FF 24mm (84 deg)"); // 3
+        c->appendOption("Custom");                          // 4
         c->setDefault(0);
         lensPage->addChild(*c);
     }
@@ -789,9 +794,6 @@ void GenFisheyeFactory::describeInContext(OFX::ImageEffectDescriptor& p_Desc, OF
         p->setIncrement(0.001);
         lensPage->addChild(*p);
     }
-
-    // ---- Page: Quality ----
-    OFX::PageParamDescriptor* qualityPage = p_Desc.definePageParam("Quality");
     {
         OFX::ChoiceParamDescriptor* c = p_Desc.defineChoiceParam(kParamSamplingMode);
         c->setLabels("Sampling Mode", "Sampling Mode", "Sampling Mode");
@@ -800,7 +802,7 @@ void GenFisheyeFactory::describeInContext(OFX::ImageEffectDescriptor& p_Desc, OF
         c->appendOption("Bicubic");  // 1
         c->appendOption("Lanczos4"); // 2
         c->setDefault(2);
-        qualityPage->addChild(*c);
+        lensPage->addChild(*c);
     }
     {
         OFX::ChoiceParamDescriptor* c = p_Desc.defineChoiceParam(kParamSuperSample);
@@ -810,17 +812,17 @@ void GenFisheyeFactory::describeInContext(OFX::ImageEffectDescriptor& p_Desc, OF
         c->appendOption("2x");  // 1
         c->appendOption("4x");  // 2
         c->setDefault(1);       // 2x
-        qualityPage->addChild(*c);
+        lensPage->addChild(*c);
     }
 
-    // ---- Page: Optics ----
-    OFX::PageParamDescriptor* opticsPage = p_Desc.definePageParam("Optics");
+    // ---- Page: FX (optical effects) ----
+    OFX::PageParamDescriptor* fxPage = p_Desc.definePageParam("FX");
     {
         OFX::DoubleParamDescriptor* p = p_Desc.defineDoubleParam(kParamChromaticAberration);
         p->setLabels("Chromatic Aberration", "Chromatic Aberration", "Chromatic Aberration");
         p->setHint("Lateral colour fringing, zero at centre and increasing toward the rim.");
         p->setDefault(0.15); p->setRange(0.0, 1.0); p->setDisplayRange(0.0, 1.0); p->setIncrement(0.01);
-        opticsPage->addChild(*p);
+        fxPage->addChild(*p);
     }
     {
         OFX::ChoiceParamDescriptor* c = p_Desc.defineChoiceParam(kParamCAMode);
@@ -829,45 +831,42 @@ void GenFisheyeFactory::describeInContext(OFX::ImageEffectDescriptor& p_Desc, OF
         c->appendOption("Simple");   // 0
         c->appendOption("Spectral"); // 1
         c->setDefault(1);
-        opticsPage->addChild(*c);
+        fxPage->addChild(*c);
     }
     {
         OFX::DoubleParamDescriptor* p = p_Desc.defineDoubleParam(kParamEdgeBlur);
         p->setLabels("Edge Blur", "Edge Blur", "Edge Blur");
-        p->setHint("Resolution falloff toward the rim (radial blur), zero at centre.");
-        p->setDefault(0.10); p->setRange(0.0, 1.0); p->setDisplayRange(0.0, 1.0); p->setIncrement(0.01);
-        opticsPage->addChild(*p);
+        p->setHint("Resolution falloff toward the rim (radial blur), zero at centre. Higher = softer rim.");
+        p->setDefault(0.10); p->setRange(0.0, 3.0); p->setDisplayRange(0.0, 3.0); p->setIncrement(0.01);
+        fxPage->addChild(*p);
     }
     {
         OFX::DoubleParamDescriptor* p = p_Desc.defineDoubleParam(kParamVignette);
         p->setLabels("Vignette", "Vignette", "Vignette");
         p->setHint("Radial darkening toward the rim.");
         p->setDefault(0.20); p->setRange(0.0, 1.0); p->setDisplayRange(0.0, 1.0); p->setIncrement(0.01);
-        opticsPage->addChild(*p);
+        fxPage->addChild(*p);
     }
-
-    // ---- Page: Halo ----
-    OFX::PageParamDescriptor* haloPage = p_Desc.definePageParam("Halo");
     {
         OFX::DoubleParamDescriptor* p = p_Desc.defineDoubleParam(kParamHaloStrength);
         p->setLabels("Halo Strength", "Halo Strength", "Halo Strength");
         p->setHint("Brightness of the spectral rim halo. 0 disables the halo passes.");
         p->setDefault(0.5); p->setRange(0.0, 2.0); p->setDisplayRange(0.0, 2.0); p->setIncrement(0.01);
-        haloPage->addChild(*p);
+        fxPage->addChild(*p);
     }
     {
         OFX::DoubleParamDescriptor* p = p_Desc.defineDoubleParam(kParamHaloThreshold);
         p->setLabels("Halo Threshold", "Halo Threshold", "Halo Threshold");
         p->setHint("Brightness above which rim content blooms into the halo.");
         p->setDefault(0.75); p->setRange(0.0, 1.0); p->setDisplayRange(0.0, 1.0); p->setIncrement(0.01);
-        haloPage->addChild(*p);
+        fxPage->addChild(*p);
     }
     {
         OFX::DoubleParamDescriptor* p = p_Desc.defineDoubleParam(kParamHaloSpectral);
         p->setLabels("Halo Spectral", "Halo Spectral", "Halo Spectral");
         p->setHint("Rainbow colour separation of the halo. 0 = white halo.");
         p->setDefault(0.5); p->setRange(0.0, 1.0); p->setDisplayRange(0.0, 1.0); p->setIncrement(0.01);
-        haloPage->addChild(*p);
+        fxPage->addChild(*p);
     }
 }
 
