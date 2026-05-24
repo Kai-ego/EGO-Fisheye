@@ -155,4 +155,42 @@ DLF_DEV_HOST float ring_boundary(float cosp, float sinp, float halfW, float half
     return fminf(bx, by);
 }
 
+// ============================================================================
+// Optical post-FX helpers (v2.1.0).
+// ============================================================================
+
+// Gaussian weight (un-normalised; caller divides by accumulated weight).
+// Re-added for the halo bloom (was removed in v2.0).
+DLF_DEV_HOST float gaussian_weight(float x, float sigma) {
+    float s = fmaxf(sigma, 1e-6f);
+    float t = x / s;
+    return expf(-0.5f * t * t);
+}
+
+// Vignette multiplier: 1 at rho=0, (1-amount) at rho=1, clamped >= 0.
+DLF_DEV_HOST float vignette_factor(float rho, float amount) {
+    float v = 1.0f - amount * rho * rho;
+    return (v < 0.0f) ? 0.0f : v;
+}
+
+// rho^2 ramp scaled by `scale`: 0 at centre, amount*scale at rho=1.
+// Used for both CA (scale in normalised u/v) and edge softness (scale in px).
+DLF_DEV_HOST float fx_ramp(float rho, float amount, float scale) {
+    return amount * rho * rho * scale;
+}
+
+// Halo rim gate: smoothstep(0.7, 1.0, rho). 0 below 0.7, 1 at 1.0.
+DLF_DEV_HOST float halo_rim_mask(float rho) {
+    float t = (rho - 0.7f) / 0.3f;
+    if (t < 0.0f) t = 0.0f;
+    if (t > 1.0f) t = 1.0f;
+    return t * t * (3.0f - 2.0f * t);
+}
+
+// Halo bright extraction: max(luma - threshold, 0).
+DLF_DEV_HOST float halo_bright(float luma, float threshold) {
+    float b = luma - threshold;
+    return (b < 0.0f) ? 0.0f : b;
+}
+
 #endif // DOMELENS_SHARED_MATH_H
