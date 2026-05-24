@@ -1,100 +1,87 @@
-# DomeLens OFX v1.2
+# DomeLens OFX — Generative Fisheye (v2.1.0)
 
-GPU lens effects bundle for DaVinci Resolve. Two independent plugins in one bundle:
+GPU fisheye effect for DaVinci Resolve. A single plugin that reprojects ordinary wide footage into a physically-faithful circular fisheye and synthesises the peripheral ring the source lens never captured, then layers optical imperfections (chromatic aberration, edge blur, vignette, spectral rim halo) for a real-lens look.
 
-- **Dome Lens - Fisheye** — fisheye polynomial projection with edge refraction, spectral CA, bloom, and halo spread
-- **Dome Lens - Sphere** — glass-ball orthographic refraction (Taylor 5th-order) with the same edge / Glow / Spread pipeline
+**Plugin:** "Generative Fisheye" under **OpenFX > DomeLens**. Identifier `com.vibecoding.domelens.genfisheye`. Bundle `DomeLens.ofx.bundle`.
 
-Both effects share the same UI structure (13 parameters, 4 pages), differing only in their first parameter (FOV vs Sphere Strength) and the projection math.
+> v2.0.0 replaced the old dual **Fisheye (pow)** + **Sphere (Taylor)** effects with this single reprojecting fisheye. v2.1.0 adds the optical post-fx layer.
 
-## Features
+## How it works
 
-- Two projection modes as independent effects (no in-effect Switch)
-- Edge refraction band with adjustable width, softness, and strength
-- Spectral 3-tap radial chromatic aberration
-- Edge band softening (Edge Blur) inline in the main kernel
-- HDR-aware bloom on highlights near the sphere rim (Edge Highlight, Bloom Threshold), with soft-knee thresholding to avoid frame-to-frame flicker
-- Edge Spread halo outside the sphere via separable Gaussian (independent radius control)
-- Three sampling modes: Bilinear (fast), Bicubic Mitchell-Netravali, Lanczos4 (highest quality, default)
-- Optional 2x / 4x supersampling for extreme FOV / strong Sphere Strength
-- Pre-multiplied alpha output
-- CUDA / OpenCL / CPU backends (Windows x64)
-- 5-pass GPU pipeline with skip optimisations when bloom or spread are off
+1. **Geometry (1 pass):** each output pixel maps screen→circle (decoupled `Circle Scale`), inverts the equisolid projection to a world ray angle, and reprojects onto the source sensor (rectilinear). Pixels inside the reprojected source rectangle sample real content; pixels outside form a **synthetic ring** mirrored from the source edge (in screen space, so it stays anchored to the rim). `Vignette` is applied here.
+2. **Optics (post pass, when CA or Edge Blur > 0):** screen-space chromatic aberration (Simple R/B split or Spectral 9-wavelength rainbow) + a gaussian-disk edge blur, both ramped by `rho²` so they're zero at centre and strongest at the rim.
+3. **Halo (3 passes, when Halo Strength > 0):** rim-gated bright content is extracted, blurred with a separable Gaussian, spectrally tinted *after* the blur, and composited additively — the bright spectral rim glow.
+
+Source FOV < output FOV means the periphery is synthesised; for a clean result keep **Link Output to Source FOV** on (the circle then shows exactly the source FOV). A true 8mm/180° fisheye source needs no synthesis.
 
 ## Requirements
 
 - DaVinci Resolve 20 or newer (Studio or free)
 - Windows x64
-- For CUDA backend: NVIDIA GPU + driver >= 555.x
+- For the CUDA backend: NVIDIA GPU + recent driver
 
 ## Installation
 
 1. Close DaVinci Resolve.
-2. **If upgrading from v1.1.x:** delete the old bundle from `C:\Program Files\Common Files\OFX\Plugins\DomeLensFisheye.ofx.bundle`. The bundle was renamed in v1.2.
-3. Copy `DomeLens.ofx.bundle` (from `projects/x64/Release/` after build, or from a release) to `C:\Program Files\Common Files\OFX\Plugins\` (requires administrator) — or for development, copy to `%APPDATA%\OFX\Plugins\` (no admin needed).
-4. Launch DaVinci Resolve.
-5. Both effects appear under **Edit / Color / Fusion page > OpenFX > DomeLens**:
-   - Dome Lens - Fisheye
-   - Dome Lens - Sphere
-
-The Fisheye plugin ID is preserved across v1.1 → v1.2 (`com.vibecoding.domelens.fisheye`), so existing v1.1 project clips relink automatically.
+2. **Upgrading from v1.x:** delete the old `DomeLens.ofx.bundle` (the effect set changed — the old Fisheye/Sphere effects are gone).
+3. Copy `DomeLens.ofx.bundle` (from `projects/x64/Release/` after build) to `C:\Program Files\Common Files\OFX\Plugins\` (requires administrator).
+4. Launch Resolve. The effect appears under **Edit / Color / Fusion > OpenFX > DomeLens > Generative Fisheye**.
 
 ## Parameters
 
-Both plugins expose 13 parameters across 4 pages. Only the first Lens-page parameter differs.
+### Lens
+| Control | Range | Default | Notes |
+|---|---|---|---|
+| Source Lens | iPhone Ultra Wide (120°) / iPhone Main (84°) / Custom | Ultra Wide | Diagonal FOV of the source footage |
+| Custom Source FOV | 60 – 180° | 120 | Used only when Source Lens = Custom |
+| Link Output to Source FOV | on / off | on | On: circle shows exactly the source FOV (no synthetic ring). Off: set Output FOV independently |
+| Output FOV | 60 – 180° | 150 | Field of view the full circle represents (only when unlinked) |
+| Circle Scale | 0.3 – 1.5 | 0.86 | On-screen circle size (diameter ÷ frame width). Screen size only — decoupled from the projection |
+| Circle Edge Softness | 0 – 0.05 | 0.005 | Anti-aliasing of the circle outline against black |
 
-| Page | Control | Range | Default | Notes |
-|---|---|---|---|---|
-| Lens | **FOV** (Fisheye only) | 90 - 179 degrees | 170 | Field of view |
-| Lens | **Sphere Strength** (Sphere only) | 0 - 1.5 | 1.0 | Glass-ball refraction strength; 0 = no refraction, 1.0 = standard glass ball |
-| Lens | View Radius | 0.5 - 1.0 | 0.85 | Sphere radius as fraction of short side |
-| Edge | Edge Width | 0 - 0.2 | 0.05 | Refraction band width |
-| Edge | Edge Softness | 0 - 0.5 | 0.02 | Alpha falloff width |
-| Edge | Edge Refraction | 0 - 1 | 0.30 | Radial refraction strength |
-| Edge | Edge Dispersion | 0 - 2 | 1.00 | Spectral CA strength |
-| Edge | Edge Blur | 0 - 4 | 0.30 | Edge band softening |
-| Edge | Edge Spread | 0 - 1 | 0.00 | Outer-sphere halo strength |
-| Edge | Spread Radius | 0 - 50 px | 15 | Gaussian blur radius for halo |
-| Glow | Edge Highlight | 0 - 2 | 0.30 | Bloom strength on bright edge pixels |
-| Glow | Bloom Threshold | 0 - 1 | 0.70 | Soft-knee luma threshold |
-| Quality | Sampling Mode | Bilinear / Bicubic / Lanczos4 | Lanczos4 | |
-| Quality | Supersampling | Off / 2x / 4x | Off | Use for 8K + extreme FOV |
+### Optics
+| Control | Range | Default | Notes |
+|---|---|---|---|
+| Chromatic Aberration | 0 – 1 | 0.15 | Lateral colour fringing, zero at centre, max at rim |
+| CA Mode | Simple / Spectral | Spectral | Simple = R/B split; Spectral = smooth 9-wavelength rainbow |
+| Edge Blur | 0 – 1 | 0.10 | Resolution falloff toward the rim (gaussian-disk blur) |
+| Vignette | 0 – 1 | 0.20 | Radial darkening toward the rim |
+
+### Halo
+| Control | Range | Default | Notes |
+|---|---|---|---|
+| Halo Strength | 0 – 2 | 0.5 | Spectral rim-glow brightness. **0 disables the halo passes** |
+| Halo Threshold | 0 – 1 | 0.75 | Brightness above which rim content blooms |
+| Halo Spectral | 0 – 1 | 0.5 | Rainbow colour separation of the halo (0 = white). Applied after the blur so it stays visible |
+
+### Quality
+| Control | Range | Default | Notes |
+|---|---|---|---|
+| Sampling Mode | Bilinear / Bicubic / Lanczos4 | Lanczos4 | Bilinear fastest, Lanczos4 sharpest |
+| Supersampling | Off / 2x / 4x | 2x | Anti-aliasing for extreme settings |
+
+Output is pre-multiplied RGBA; outside the circle is transparent black (the halo glow can spill slightly past the rim).
 
 ## Build from source
 
-See `docs/superpowers/specs/` for design docs (Fisheye v1.0, Fisheye v1.1, Sphere v1.2). Build requirements:
-
-- Visual Studio 2022 (C++ desktop workload)
-- CUDA Toolkit 12.4 or newer (12.6 verified)
+- Visual Studio 2022 (C++ desktop workload), MSVC v143
+- CUDA Toolkit 12.6
 - Windows SDK 10.0.22xxx
 
-Open `projects/DomeLens.sln`, set Release / x64, Build. Bundle appears at `projects/x64/Release/DomeLens.ofx.bundle`.
+Open `projects/DomeLens.sln`, set Release / x64, Build. Bundle appears at `projects/x64/Release/DomeLens.ofx.bundle`. Design docs and plans in `docs/superpowers/`.
 
-## v1.2 changelog
+Backends: CUDA / OpenCL / CPU (Windows x64), kept logically identical. A standalone `tests/math_check` verifies the projection + optics helper math.
 
-- **NEW:** Dome Lens - Sphere plugin (glass-ball orthographic refraction, Taylor 5th-order). First release.
-- **CHANGED:** Bundle renamed `DomeLensFisheye.ofx.bundle` → `DomeLens.ofx.bundle`. Both plugins now ship in one bundle.
-- **CHANGED:** Fisheye OFX version 1.1 → 1.2 to match release tag. Behavior unchanged from v1.1.1.
-- **INTERNAL:** Source split into `DomeLensCommon.{h,cpp}` + per-plugin files for maintainability. Main kernel gains mode dispatch (zero-cost branch on uniform value).
+## Changelog
 
-## Upgrading from v1.1.1
-
-Bundle filename changed but Fisheye plugin ID is preserved. After installing v1.2:
-- Existing project clips with the Fisheye effect auto-relink (Resolve identifies by plugin ID, not bundle filename).
-- Old bundle file `DomeLensFisheye.ofx.bundle` must be manually deleted to avoid ambiguity (Resolve may otherwise prefer one or the other unpredictably).
-- All v1.1.1 parameters carry over unchanged.
-
-## Upgrading from v1.0
-
-v1.1 removed the "Center Compensation" control. v1.1 also added Edge Blur, Edge Spread, Spread Radius (Edge page) and Edge Highlight, Bloom Threshold (Glow page). All new params have sensible defaults.
-
-v1.2 makes no breaking changes on top of v1.1.
+- **v2.1.0** — Optical post-fx: lateral chromatic aberration (Simple/Spectral), gaussian-disk edge blur, radial vignette, content-driven spectral rim halo (separable-gaussian multi-pass, skipped when off). Dropped the Ring Style / Ring Falloff / Halo Size controls (mirror ring + halo size are fixed).
+- **v2.0.0** — Replaced the dual pow-Fisheye + Taylor-Sphere effects with a single Generative Fisheye: rectilinear→equisolid reprojection, synthetic mirror ring (screen-space, rim-anchored), Output FOV decoupled from Source FOV, FOV link toggle. Baseline source iPhone 17 Pro Ultra Wide (120°).
 
 ## License
 
-TBD - set by project owner before public release.
+TBD — set by project owner before public release.
 
 ## Roadmap
 
-- **v1.3 candidates**: bloom pyramid (Jorge Jimenez COD:AW) for wide haze radii > 40px; Sphere-only parameters (IOR, surface normal jitter, inner-ball CA)
-- **v2**: Mac / Metal backend, EWA sampling, optional Lens Mist effect
+- Full-spectral CA refinements; optional film grain / lens flare
+- Mac / Metal backend
