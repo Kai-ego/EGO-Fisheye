@@ -118,22 +118,19 @@ DLF_DEV_HOST float sample_channel(const float* img, int W, int H,
 // Generative Fisheye (rectilinear source -> equisolid 180° output) helpers.
 // ============================================================================
 
-// Inverse equisolid for a 180° output: normalised circle radius rho in [0,1]
-// -> world ray angle theta in [0, PI/2]. rho=1 -> 90°.
-DLF_DEV_HOST float equisolid_inverse(float rho) {
+// Inverse equisolid: normalised circle radius rho in [0,1] -> world ray angle
+// theta. sinQuarterFov = sin(OutputFOV/4). rho=1 -> theta = OutputFOV/2.
+DLF_DEV_HOST float equisolid_inverse(float rho, float sinQuarterFov) {
     if (rho <= 0.0f) return 0.0f;
     if (rho >= 1.0f) rho = 1.0f;
-    const float SIN45 = 0.70710678118654752440f;
-    float s = rho * SIN45;
+    float s = rho * sinQuarterFov;
     if (s > 1.0f) s = 1.0f;
     return 2.0f * asinf(s);
 }
 
-// Forward equisolid for a 180° output: world ray angle theta -> normalised
-// circle radius rho. Inverse of equisolid_inverse on [0, PI/2].
-DLF_DEV_HOST float equisolid_forward(float theta) {
-    const float SIN45 = 0.70710678118654752440f;
-    return sinf(theta * 0.5f) / SIN45;
+// Forward equisolid: world ray angle theta -> normalised circle radius rho.
+DLF_DEV_HOST float equisolid_forward(float theta, float sinQuarterFov) {
+    return sinf(theta * 0.5f) / fmaxf(sinQuarterFov, 1e-6f);
 }
 
 // Source rect half-extents with the half-diagonal normalised to 1, from the

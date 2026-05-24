@@ -3,7 +3,7 @@
 
 __global__ void GenFisheyeKernel(
     int W, int H,
-    float sourceFovDeg, float circleScale, float centerX, float centerY,
+    float sourceFovDeg, float outputFovDeg, float circleScale, float centerX, float centerY,
     float circleEdgeSoftness, int ringStyle, float ringFalloff,
     int samplingMode, int superSample, float par,
     const float* input, float* output)
@@ -16,6 +16,7 @@ __global__ void GenFisheyeKernel(
     const float adisp  = ((float)W * par) / (float)H;
     const float thetaS = sourceFovDeg * 0.5f * (PI / 180.0f);
     const float K      = tanf(thetaS);
+    const float sinQ   = sinf(outputFovDeg * 0.25f * (PI / 180.0f));
     const float halfW  = source_halfW(adisp);
     const float halfH  = source_halfH(adisp);
     const float Rc     = fmaxf(circleScale * adisp * 0.5f, 1e-4f);
@@ -41,7 +42,7 @@ __global__ void GenFisheyeKernel(
 
             float phi = atan2f(hy, hx);
             float cosp = cosf(phi), sinp = sinf(phi);
-            float theta = equisolid_inverse(rho);
+            float theta = equisolid_inverse(rho, sinQ);
             float r_src = genfish_r_src(theta, K);
             float u = r_src * cosp, v = r_src * sinp;
 
@@ -58,14 +59,14 @@ __global__ void GenFisheyeKernel(
             } else {
                 float r_bnd = ring_boundary(cosp, sinp, halfW, halfH);
                 float theta_bnd = atanf(r_bnd * K);
-                float rho_bnd = equisolid_forward(theta_bnd);
+                float rho_bnd = equisolid_forward(theta_bnd, sinQ);
                 // Reflect the ring across the barrel boundary in screen (rho)
                 // space — bounded, so the whole ring maps back onto real source
                 // content (edge -> inward) instead of collapsing to the centre.
                 float rho_mir = 2.0f * rho_bnd - rho;
                 if (rho_mir < 0.0f) rho_mir = 0.0f;
                 if (rho_mir > rho_bnd) rho_mir = rho_bnd;
-                float theta_m = equisolid_inverse(rho_mir);
+                float theta_m = equisolid_inverse(rho_mir, sinQ);
                 float r_m = genfish_r_src(theta_m, K);
                 float p = (rho - rho_bnd) / fmaxf(1.0f - rho_bnd, 1e-4f);
                 if (p < 0.0f) p = 0.0f;
@@ -104,7 +105,7 @@ __global__ void GenFisheyeKernel(
 
 extern "C" void RunGenFisheyeKernel(
     void* p_Stream, int W, int H,
-    float sourceFovDeg, float circleScale, float centerX, float centerY,
+    float sourceFovDeg, float outputFovDeg, float circleScale, float centerX, float centerY,
     float circleEdgeSoftness, int ringStyle, float ringFalloff,
     int samplingMode, int superSample, float par,
     const float* input, float* output)
@@ -114,7 +115,7 @@ extern "C" void RunGenFisheyeKernel(
                 (H + threads.y - 1) / threads.y, 1);
     cudaStream_t stream = static_cast<cudaStream_t>(p_Stream);
     GenFisheyeKernel<<<blocks, threads, 0, stream>>>(
-        W, H, sourceFovDeg, circleScale, centerX, centerY,
+        W, H, sourceFovDeg, outputFovDeg, circleScale, centerX, centerY,
         circleEdgeSoftness, ringStyle, ringFalloff,
         samplingMode, superSample, par, input, output);
 }

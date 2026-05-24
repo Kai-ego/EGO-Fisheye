@@ -9,18 +9,16 @@ inline float soft_alpha(float radial, float es) {
     return clamp((1.0f - radial) / s, 0.0f, 1.0f);
 }
 
-inline float equisolid_inverse(float rho) {
+inline float equisolid_inverse(float rho, float sinQuarterFov) {
     if (rho <= 0.0f) return 0.0f;
     if (rho >= 1.0f) rho = 1.0f;
-    float SIN45 = 0.70710678118654752440f;
-    float s = rho * SIN45;
+    float s = rho * sinQuarterFov;
     if (s > 1.0f) s = 1.0f;
     return 2.0f * asin(s);
 }
 
-inline float equisolid_forward(float theta) {
-    float SIN45 = 0.70710678118654752440f;
-    return sin(theta * 0.5f) / SIN45;
+inline float equisolid_forward(float theta, float sinQuarterFov) {
+    return sin(theta * 0.5f) / fmax(sinQuarterFov, 1e-6f);
 }
 
 inline float source_halfW(float a) { return a / sqrt(a*a + 1.0f); }
@@ -138,7 +136,7 @@ inline float sample_channel(__global const float* img, int W, int H,
 
 __kernel void GenFisheyeKernel(
     int W, int H,
-    float sourceFovDeg, float circleScale, float centerX, float centerY,
+    float sourceFovDeg, float outputFovDeg, float circleScale, float centerX, float centerY,
     float circleEdgeSoftness, int ringStyle, float ringFalloff,
     int samplingMode, int superSample, float par,
     __global const float* input, __global float* output)
@@ -151,6 +149,7 @@ __kernel void GenFisheyeKernel(
     float adisp  = ((float)W * par) / (float)H;
     float thetaS = sourceFovDeg * 0.5f * (PI / 180.0f);
     float K      = tan(thetaS);
+    float sinQ   = sin(outputFovDeg * 0.25f * (PI / 180.0f));
     float halfW  = source_halfW(adisp);
     float halfH  = source_halfH(adisp);
     float Rc     = max(circleScale * adisp * 0.5f, 1e-4f);
@@ -176,7 +175,7 @@ __kernel void GenFisheyeKernel(
 
             float phi = atan2(hy, hx);
             float cosp = cos(phi), sinp = sin(phi);
-            float theta = equisolid_inverse(rho);
+            float theta = equisolid_inverse(rho, sinQ);
             float r_src = genfish_r_src(theta, K);
             float u = r_src * cosp, v = r_src * sinp;
 
@@ -193,10 +192,10 @@ __kernel void GenFisheyeKernel(
             } else {
                 float r_bnd = ring_boundary(cosp, sinp, halfW, halfH);
                 float theta_bnd = atan(r_bnd * K);
-                float rho_bnd = equisolid_forward(theta_bnd);
+                float rho_bnd = equisolid_forward(theta_bnd, sinQ);
                 float rho_mir = 2.0f * rho_bnd - rho;
                 rho_mir = clamp(rho_mir, 0.0f, rho_bnd);
-                float theta_m = equisolid_inverse(rho_mir);
+                float theta_m = equisolid_inverse(rho_mir, sinQ);
                 float r_m = genfish_r_src(theta_m, K);
                 float p = (rho - rho_bnd) / max(1.0f - rho_bnd, 1e-4f);
                 p = clamp(p, 0.0f, 1.0f);
@@ -275,7 +274,7 @@ static KernelCache* getOrBuildKernelCache(cl_command_queue cmdQ) {
 
 extern "C" void RunGenFisheyeKernel_CL(
     void* p_CmdQ, int W, int H,
-    float sourceFovDeg, float circleScale, float centerX, float centerY,
+    float sourceFovDeg, float outputFovDeg, float circleScale, float centerX, float centerY,
     float circleEdgeSoftness, int ringStyle, float ringFalloff,
     int samplingMode, int superSample, float par,
     const float* input, float* output)
@@ -292,6 +291,7 @@ extern "C" void RunGenFisheyeKernel_CL(
     err |= clSetKernelArg(kc->kernel, i++, sizeof(int),    &W);
     err |= clSetKernelArg(kc->kernel, i++, sizeof(int),    &H);
     err |= clSetKernelArg(kc->kernel, i++, sizeof(float),  &sourceFovDeg);
+    err |= clSetKernelArg(kc->kernel, i++, sizeof(float),  &outputFovDeg);
     err |= clSetKernelArg(kc->kernel, i++, sizeof(float),  &circleScale);
     err |= clSetKernelArg(kc->kernel, i++, sizeof(float),  &centerX);
     err |= clSetKernelArg(kc->kernel, i++, sizeof(float),  &centerY);
