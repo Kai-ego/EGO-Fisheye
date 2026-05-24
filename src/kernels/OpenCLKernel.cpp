@@ -138,16 +138,25 @@ inline float gauss_disk(__global const float* img, int W, int H,
                         float fx, float fy, int c, float r) {
     if (r <= 0.01f) return sample_channel(img, W, H, fx, fy, c, 0);
     float k = 0.70710678f;                // diagonal unit
+    float ri = 0.5f * r;                  // inner ring radius
     float acc = sample_channel(img, W, H, fx, fy, c, 0);          // centre, w=1
-    acc += 0.5f*sample_channel(img, W, H, fx + r,   fy,     c, 0);
-    acc += 0.5f*sample_channel(img, W, H, fx - r,   fy,     c, 0);
-    acc += 0.5f*sample_channel(img, W, H, fx,       fy + r, c, 0);
-    acc += 0.5f*sample_channel(img, W, H, fx,       fy - r, c, 0);
-    acc += 0.5f*sample_channel(img, W, H, fx + r*k, fy + r*k, c, 0);
-    acc += 0.5f*sample_channel(img, W, H, fx - r*k, fy + r*k, c, 0);
-    acc += 0.5f*sample_channel(img, W, H, fx + r*k, fy - r*k, c, 0);
-    acc += 0.5f*sample_channel(img, W, H, fx - r*k, fy - r*k, c, 0);
-    return acc / 5.0f;                     // 1 + 8*0.5
+    acc += 0.6f*sample_channel(img, W, H, fx + ri,   fy,      c, 0);
+    acc += 0.6f*sample_channel(img, W, H, fx - ri,   fy,      c, 0);
+    acc += 0.6f*sample_channel(img, W, H, fx,        fy + ri, c, 0);
+    acc += 0.6f*sample_channel(img, W, H, fx,        fy - ri, c, 0);
+    acc += 0.6f*sample_channel(img, W, H, fx + ri*k, fy + ri*k, c, 0);
+    acc += 0.6f*sample_channel(img, W, H, fx - ri*k, fy + ri*k, c, 0);
+    acc += 0.6f*sample_channel(img, W, H, fx + ri*k, fy - ri*k, c, 0);
+    acc += 0.6f*sample_channel(img, W, H, fx - ri*k, fy - ri*k, c, 0);
+    acc += 0.3f*sample_channel(img, W, H, fx + r,   fy,     c, 0);
+    acc += 0.3f*sample_channel(img, W, H, fx - r,   fy,     c, 0);
+    acc += 0.3f*sample_channel(img, W, H, fx,       fy + r, c, 0);
+    acc += 0.3f*sample_channel(img, W, H, fx,       fy - r, c, 0);
+    acc += 0.3f*sample_channel(img, W, H, fx + r*k, fy + r*k, c, 0);
+    acc += 0.3f*sample_channel(img, W, H, fx - r*k, fy + r*k, c, 0);
+    acc += 0.3f*sample_channel(img, W, H, fx + r*k, fy - r*k, c, 0);
+    acc += 0.3f*sample_channel(img, W, H, fx - r*k, fy - r*k, c, 0);
+    return acc / 8.2f;                     // 1 + 8*0.6 + 8*0.3
 }
 
 inline float vignette_factor(float rho, float amount) {
@@ -158,7 +167,10 @@ inline float vignette_factor(float rho, float amount) {
 inline float fx_ramp(float rho, float amount, float scale) {
     return amount * rho * rho * scale;
 }
-
+)CLC"
+// Split into two adjacent literals: MSVC caps a single string literal at
+// 16380 bytes (C2026). The compiler concatenates adjacent literals.
+R"CLC(
 __kernel void GenFisheyeKernel(
     int W, int H,
     float sourceFovDeg, float outputFovDeg, float circleScale,

@@ -68,6 +68,19 @@ int main() {
               r, 0.42f, 1e-3f);
     }
 
+    // Lock in: densified gauss_disk on a constant image returns the constant
+    // (verifies the 17-tap weights normalise to /8.2). Centre of an 8x8 frame,
+    // r=2 so all 16 ring taps stay in-bounds.
+    {
+        const int W = 8, H = 8;
+        float img[W*H*4];
+        for (int i = 0; i < W*H*4; ++i) img[i] = 0.42f;
+        check("gauss_disk constant=0.42 (r=2) -> 0.42",
+              gauss_disk(img, W, H, 4.0f, 4.0f, 0, 2.0f), 0.42f, 1e-3f);
+        check("gauss_disk r<=0.01 -> sharp sample 0.42",
+              gauss_disk(img, W, H, 4.0f, 4.0f, 0, 0.0f), 0.42f, 1e-3f);
+    }
+
     // ---- Generative Fisheye helpers ----
     const float PI = 3.14159265358979323846f;
     check("equisolid_inverse(0) -> 0",        equisolid_inverse(0.0f, 0.70710678f), 0.0f, 1e-6f);

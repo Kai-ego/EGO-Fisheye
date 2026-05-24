@@ -193,22 +193,32 @@ DLF_DEV_HOST float halo_bright(float luma, float threshold) {
     return (b < 0.0f) ? 0.0f : b;
 }
 
-// 9-tap gaussian-weighted disk blur of `img` at pixel (fx,fy), channel c,
-// pixel radius r (bilinear taps): centre (w=1) + 8 ring taps (w=0.5). r<=0.01 -> sharp.
+// 17-tap gaussian-weighted disk blur of `img` at (fx,fy), channel c, pixel
+// radius r (bilinear taps): centre (w=1) + inner ring 8 @ 0.5r (w=0.6)
+// + outer ring 8 @ r (w=0.3), normalised by 8.2. r<=0.01 -> sharp.
 DLF_DEV_HOST float gauss_disk(const float* img, int W, int H,
                               float fx, float fy, int c, float r) {
     if (r <= 0.01f) return sample_channel(img, W, H, fx, fy, c, 0);
     const float k = 0.70710678f;          // diagonal unit
+    const float ri = 0.5f * r;            // inner ring radius
     float acc = sample_channel(img, W, H, fx, fy, c, 0);          // centre, w=1
-    acc += 0.5f*sample_channel(img, W, H, fx + r,   fy,     c, 0);
-    acc += 0.5f*sample_channel(img, W, H, fx - r,   fy,     c, 0);
-    acc += 0.5f*sample_channel(img, W, H, fx,       fy + r, c, 0);
-    acc += 0.5f*sample_channel(img, W, H, fx,       fy - r, c, 0);
-    acc += 0.5f*sample_channel(img, W, H, fx + r*k, fy + r*k, c, 0);
-    acc += 0.5f*sample_channel(img, W, H, fx - r*k, fy + r*k, c, 0);
-    acc += 0.5f*sample_channel(img, W, H, fx + r*k, fy - r*k, c, 0);
-    acc += 0.5f*sample_channel(img, W, H, fx - r*k, fy - r*k, c, 0);
-    return acc / 5.0f;                     // 1 + 8*0.5
+    acc += 0.6f*sample_channel(img, W, H, fx + ri,   fy,      c, 0);
+    acc += 0.6f*sample_channel(img, W, H, fx - ri,   fy,      c, 0);
+    acc += 0.6f*sample_channel(img, W, H, fx,        fy + ri, c, 0);
+    acc += 0.6f*sample_channel(img, W, H, fx,        fy - ri, c, 0);
+    acc += 0.6f*sample_channel(img, W, H, fx + ri*k, fy + ri*k, c, 0);
+    acc += 0.6f*sample_channel(img, W, H, fx - ri*k, fy + ri*k, c, 0);
+    acc += 0.6f*sample_channel(img, W, H, fx + ri*k, fy - ri*k, c, 0);
+    acc += 0.6f*sample_channel(img, W, H, fx - ri*k, fy - ri*k, c, 0);
+    acc += 0.3f*sample_channel(img, W, H, fx + r,   fy,     c, 0);
+    acc += 0.3f*sample_channel(img, W, H, fx - r,   fy,     c, 0);
+    acc += 0.3f*sample_channel(img, W, H, fx,       fy + r, c, 0);
+    acc += 0.3f*sample_channel(img, W, H, fx,       fy - r, c, 0);
+    acc += 0.3f*sample_channel(img, W, H, fx + r*k, fy + r*k, c, 0);
+    acc += 0.3f*sample_channel(img, W, H, fx - r*k, fy + r*k, c, 0);
+    acc += 0.3f*sample_channel(img, W, H, fx + r*k, fy - r*k, c, 0);
+    acc += 0.3f*sample_channel(img, W, H, fx - r*k, fy - r*k, c, 0);
+    return acc / 8.2f;                     // 1 + 8*0.6 + 8*0.3
 }
 
 #endif // DOMELENS_SHARED_MATH_H
