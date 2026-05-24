@@ -5,7 +5,9 @@ __global__ void GenFisheyeKernel(
     int W, int H,
     float sourceFovDeg, float outputFovDeg, float circleScale,
     float circleEdgeSoftness, int ringStyle, float ringFalloff,
-    int samplingMode, int superSample, float par,
+    int samplingMode, int superSample,
+    float caAmount, float edgeSoft, float vignette,
+    float par,
     const float* input, float* output)
 {
     const int x = blockIdx.x * blockDim.x + threadIdx.x;
@@ -17,6 +19,8 @@ __global__ void GenFisheyeKernel(
     const float thetaS = sourceFovDeg * 0.5f * (PI / 180.0f);
     const float K      = tanf(thetaS);
     const float sinQ   = sinf(outputFovDeg * 0.25f * (PI / 180.0f));
+    const float MAX_CA_NORM = 0.03f;
+    const float MAX_SOFT_PX = 6.0f;
     const float halfW  = source_halfW(adisp);
     const float halfH  = source_halfH(adisp);
     const float Rc     = fmaxf(circleScale * adisp * 0.5f, 1e-4f);
@@ -49,11 +53,11 @@ __global__ void GenFisheyeKernel(
             float rr, gg, bb, br = 1.0f;
             bool inside = (fabsf(u) <= halfW && fabsf(v) <= halfH && theta < (PI*0.5f - 1e-3f));
             if (inside) {
-                float sx = (u/halfW * 0.5f + 0.5f) * (float)W;
-                float sy = (v/halfH * 0.5f + 0.5f) * (float)H;
-                rr = sample_channel(input, W, H, sx, sy, 0, samplingMode);
-                gg = sample_channel(input, W, H, sx, sy, 1, samplingMode);
-                bb = sample_channel(input, W, H, sx, sy, 2, samplingMode);
+                float caN   = fx_ramp(rho, caAmount, MAX_CA_NORM);  // normalised radial offset
+                float softPx= fx_ramp(rho, edgeSoft, MAX_SOFT_PX);
+                rr = sample_soft(input, W, H, u + caN*cosp, v + caN*sinp, halfW, halfH, 0, softPx, samplingMode);
+                gg = sample_soft(input, W, H, u,            v,            halfW, halfH, 1, softPx, samplingMode);
+                bb = sample_soft(input, W, H, u - caN*cosp, v - caN*sinp, halfW, halfH, 2, softPx, samplingMode);
             } else if (ringStyle == 1) {
                 rr = gg = bb = 0.0f;
             } else {
@@ -96,6 +100,15 @@ __global__ void GenFisheyeKernel(
     float inv = (samples > 0) ? 1.0f / (float)samples : 0.0f;
     R *= inv; G *= inv; B *= inv; A *= inv;
 
+    // Vignette uses pixel-centre rho (independent of jitter).
+    float pxc = ((float)x + 0.5f) / (float)W;
+    float pyc = ((float)y + 0.5f) / (float)H;
+    float hxc = (pxc - 0.5f) * adisp;
+    float hyc = (pyc - 0.5f);
+    float rhoC = sqrtf(hxc*hxc + hyc*hyc) / Rc;
+    float vig = vignette_factor(rhoC, vignette);
+    R *= vig; G *= vig; B *= vig;
+
     const int outIdx = (y * W + x) * 4;
     output[outIdx + 0] = R * A;
     output[outIdx + 1] = G * A;
@@ -107,7 +120,9 @@ extern "C" void RunGenFisheyeKernel(
     void* p_Stream, int W, int H,
     float sourceFovDeg, float outputFovDeg, float circleScale,
     float circleEdgeSoftness, int ringStyle, float ringFalloff,
-    int samplingMode, int superSample, float par,
+    int samplingMode, int superSample,
+    float caAmount, float edgeSoft, float vignette,
+    float par,
     const float* input, float* output)
 {
     dim3 threads(16, 16, 1);
@@ -117,5 +132,7 @@ extern "C" void RunGenFisheyeKernel(
     GenFisheyeKernel<<<blocks, threads, 0, stream>>>(
         W, H, sourceFovDeg, outputFovDeg, circleScale,
         circleEdgeSoftness, ringStyle, ringFalloff,
-        samplingMode, superSample, par, input, output);
+        samplingMode, superSample,
+        caAmount, edgeSoft, vignette,
+        par, input, output);
 }

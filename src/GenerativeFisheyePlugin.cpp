@@ -29,6 +29,9 @@
 #define kParamRingFalloff     "ringFalloff"
 #define kParamSamplingMode    "samplingMode"
 #define kParamSuperSample     "superSample"
+#define kParamChromaticAberration "chromaticAberration"
+#define kParamEdgeSoftness    "edgeSoftness"
+#define kParamVignette        "vignette"
 
 // Preset diagonal FOV (degrees): 0 = iPhone Ultra Wide, 1 = iPhone Main, 2 = Custom.
 static float presetFovDeg(int lensIdx, float customFov) {
@@ -41,14 +44,18 @@ extern "C" void RunGenFisheyeKernel(
     void* p_Stream, int W, int H,
     float sourceFovDeg, float outputFovDeg, float circleScale,
     float circleEdgeSoftness, int ringStyle, float ringFalloff,
-    int samplingMode, int superSample, float par,
+    int samplingMode, int superSample,
+    float caAmount, float edgeSoft, float vignette,
+    float par,
     const float* input, float* output);
 
 extern "C" void RunGenFisheyeKernel_CL(
     void* p_CmdQ, int W, int H,
     float sourceFovDeg, float outputFovDeg, float circleScale,
     float circleEdgeSoftness, int ringStyle, float ringFalloff,
-    int samplingMode, int superSample, float par,
+    int samplingMode, int superSample,
+    float caAmount, float edgeSoft, float vignette,
+    float par,
     const float* input, float* output);
 
 ////////////////////////////////////////////////////////////////////////////////
@@ -60,7 +67,8 @@ public:
     explicit GenFisheyeProcessor(OFX::ImageEffect& p_Instance)
         : OFX::ImageProcessor(p_Instance), _srcImg(nullptr),
           _fov(120.f), _ofov(150.f), _cscale(0.86f), _cedge(0.005f),
-          _falloff(0.5f), _par(1.f), _ringStyle(0), _samplingMode(2), _superSample(1) {}
+          _falloff(0.5f), _par(1.f), _ringStyle(0), _samplingMode(2), _superSample(1),
+          _ca(0.15f), _edgeSoft(0.10f), _vig(0.20f) {}
 
     virtual void processImagesCUDA() override;
     virtual void processImagesOpenCL() override;
@@ -68,16 +76,19 @@ public:
 
     void setSrcImg(OFX::Image* p_SrcImg) { _srcImg = p_SrcImg; }
     void setParams(float fov, float ofov, float cscale, float cedge,
-                   int ringStyle, float falloff, int samplingMode, int superSample, float par) {
+                   int ringStyle, float falloff, int samplingMode, int superSample, float par,
+                   float ca, float edgeSoft, float vignette) {
         _fov = fov; _ofov = ofov; _cscale = cscale; _cedge = cedge;
         _ringStyle = ringStyle; _falloff = falloff;
         _samplingMode = samplingMode; _superSample = superSample; _par = par;
+        _ca = ca; _edgeSoft = edgeSoft; _vig = vignette;
     }
 
 private:
     OFX::Image* _srcImg;
     float _fov, _ofov, _cscale, _cedge, _falloff, _par;
     int   _ringStyle, _samplingMode, _superSample;
+    float _ca, _edgeSoft, _vig;
 };
 
 void GenFisheyeProcessor::processImagesCUDA() {
@@ -87,7 +98,8 @@ void GenFisheyeProcessor::processImagesCUDA() {
     const float* in  = static_cast<const float*>(_srcImg->getPixelData());
     float*       out = static_cast<float*>(_dstImg->getPixelData());
     RunGenFisheyeKernel(_pCudaStream, W, H, _fov, _ofov, _cscale, _cedge,
-                        _ringStyle, _falloff, _samplingMode, _superSample, _par, in, out);
+                        _ringStyle, _falloff, _samplingMode, _superSample,
+                        _ca, _edgeSoft, _vig, _par, in, out);
 }
 
 void GenFisheyeProcessor::processImagesOpenCL() {
@@ -97,7 +109,8 @@ void GenFisheyeProcessor::processImagesOpenCL() {
     const float* in  = static_cast<const float*>(_srcImg->getPixelData());
     float*       out = static_cast<float*>(_dstImg->getPixelData());
     RunGenFisheyeKernel_CL(_pOpenCLCmdQ, W, H, _fov, _ofov, _cscale, _cedge,
-                           _ringStyle, _falloff, _samplingMode, _superSample, _par, in, out);
+                           _ringStyle, _falloff, _samplingMode, _superSample,
+                           _ca, _edgeSoft, _vig, _par, in, out);
 }
 
 void GenFisheyeProcessor::multiThreadProcessImages(OfxRectI win) {
@@ -118,6 +131,9 @@ void GenFisheyeProcessor::multiThreadProcessImages(OfxRectI win) {
     const int jitterN = (_superSample == 0) ? 1 : (_superSample == 1 ? 2 : 4);
     const float jStep = 1.0f / (float)jitterN;
     const float jHalf = jStep * 0.5f;
+
+    const float MAX_CA_NORM = 0.03f;
+    const float MAX_SOFT_PX = 6.0f;
 
     for (int y = win.y1; y < win.y2; ++y) {
         if (_effect.abort()) break;
@@ -144,11 +160,11 @@ void GenFisheyeProcessor::multiThreadProcessImages(OfxRectI win) {
                     float rr, gg, bb, br = 1.0f;
                     bool inside = (fabsf(u) <= halfW && fabsf(v) <= halfH && theta < (PI*0.5f - 1e-3f));
                     if (inside) {
-                        float sx = (u/halfW * 0.5f + 0.5f) * (float)W;
-                        float sy = (v/halfH * 0.5f + 0.5f) * (float)H;
-                        rr = sample_channel(src, W, H, sx, sy, 0, _samplingMode);
-                        gg = sample_channel(src, W, H, sx, sy, 1, _samplingMode);
-                        bb = sample_channel(src, W, H, sx, sy, 2, _samplingMode);
+                        float caN   = fx_ramp(rho, _ca, MAX_CA_NORM);  // normalised radial offset
+                        float softPx= fx_ramp(rho, _edgeSoft, MAX_SOFT_PX);
+                        rr = sample_soft(src, W, H, u + caN*cosp, v + caN*sinp, halfW, halfH, 0, softPx, _samplingMode);
+                        gg = sample_soft(src, W, H, u,            v,            halfW, halfH, 1, softPx, _samplingMode);
+                        bb = sample_soft(src, W, H, u - caN*cosp, v - caN*sinp, halfW, halfH, 2, softPx, _samplingMode);
                     } else if (_ringStyle == 1) {
                         rr = gg = bb = 0.0f;
                     } else {
@@ -188,6 +204,16 @@ void GenFisheyeProcessor::multiThreadProcessImages(OfxRectI win) {
             }
             float inv = (samples > 0) ? 1.0f / (float)samples : 0.0f;
             R *= inv; G *= inv; B *= inv; A *= inv;
+
+            // Vignette uses pixel-centre rho (independent of jitter).
+            float pxc = ((float)x + 0.5f) / (float)W;
+            float pyc = ((float)y + 0.5f) / (float)H;
+            float hxc = (pxc - 0.5f) * adisp;
+            float hyc = (pyc - 0.5f);
+            float rhoC = sqrtf(hxc*hxc + hyc*hyc) / Rc;
+            float vig = vignette_factor(rhoC, _vig);
+            R *= vig; G *= vig; B *= vig;
+
             dst[0] = R * A; dst[1] = G * A; dst[2] = B * A; dst[3] = A;
             dst += 4;
         }
@@ -217,6 +243,9 @@ private:
     OFX::DoubleParam* _ringFalloff;
     OFX::ChoiceParam* _samplingMode;
     OFX::ChoiceParam* _superSample;
+    OFX::DoubleParam* _chromatic;
+    OFX::DoubleParam* _edgeSoftParam;
+    OFX::DoubleParam* _vignetteParam;
 };
 
 GenFisheyePlugin::GenFisheyePlugin(OfxImageEffectHandle p_Handle)
@@ -234,6 +263,9 @@ GenFisheyePlugin::GenFisheyePlugin(OfxImageEffectHandle p_Handle)
     _ringFalloff    = fetchDoubleParam(kParamRingFalloff);
     _samplingMode   = fetchChoiceParam(kParamSamplingMode);
     _superSample    = fetchChoiceParam(kParamSuperSample);
+    _chromatic      = fetchDoubleParam(kParamChromaticAberration);
+    _edgeSoftParam  = fetchDoubleParam(kParamEdgeSoftness);
+    _vignetteParam  = fetchDoubleParam(kParamVignette);
 
     bool linked0 = true;
     _fovLink->getValue(linked0);
@@ -263,6 +295,7 @@ void GenFisheyePlugin::setupAndProcess(GenFisheyeProcessor& p_Proc, const OFX::R
 
     int lensIdx = 0, ringStyle = 0, samplingMode = 0, superSample = 0;
     double customFov, outputFovSlider, cscale, cedge, falloff;
+    double ca, edgeSoft, vignette;
     _sourceLens->getValueAtTime(p_Args.time, lensIdx);
     _customFov->getValueAtTime(p_Args.time, customFov);
     _outputFov->getValueAtTime(p_Args.time, outputFovSlider);
@@ -272,6 +305,9 @@ void GenFisheyePlugin::setupAndProcess(GenFisheyeProcessor& p_Proc, const OFX::R
     _ringFalloff->getValueAtTime(p_Args.time, falloff);
     _samplingMode->getValueAtTime(p_Args.time, samplingMode);
     _superSample->getValueAtTime(p_Args.time, superSample);
+    _chromatic->getValueAtTime(p_Args.time, ca);
+    _edgeSoftParam->getValueAtTime(p_Args.time, edgeSoft);
+    _vignetteParam->getValueAtTime(p_Args.time, vignette);
 
     bool fovLink = true;
     _fovLink->getValueAtTime(p_Args.time, fovLink);
@@ -282,7 +318,8 @@ void GenFisheyePlugin::setupAndProcess(GenFisheyeProcessor& p_Proc, const OFX::R
     if (par <= 0.0f) par = 1.0f;
 
     p_Proc.setParams(fovSource, fovOut, (float)cscale, (float)cedge,
-                     ringStyle, (float)falloff, samplingMode, superSample, par);
+                     ringStyle, (float)falloff, samplingMode, superSample, par,
+                     (float)ca, (float)edgeSoft, (float)vignette);
     p_Proc.setDstImg(dst.get());
     p_Proc.setSrcImg(src.get());
     p_Proc.setRenderWindow(p_Args.renderWindow);
@@ -445,6 +482,30 @@ void GenFisheyeFactory::describeInContext(OFX::ImageEffectDescriptor& p_Desc, OF
         c->appendOption("4x");  // 2
         c->setDefault(1);       // 2x
         qualityPage->addChild(*c);
+    }
+
+    // ---- Page: Optics ----
+    OFX::PageParamDescriptor* opticsPage = p_Desc.definePageParam("Optics");
+    {
+        OFX::DoubleParamDescriptor* p = p_Desc.defineDoubleParam(kParamChromaticAberration);
+        p->setLabels("Chromatic Aberration", "Chromatic Aberration", "Chromatic Aberration");
+        p->setHint("Lateral colour fringing, zero at centre and increasing toward the rim.");
+        p->setDefault(0.15); p->setRange(0.0, 1.0); p->setDisplayRange(0.0, 1.0); p->setIncrement(0.01);
+        opticsPage->addChild(*p);
+    }
+    {
+        OFX::DoubleParamDescriptor* p = p_Desc.defineDoubleParam(kParamEdgeSoftness);
+        p->setLabels("Edge Softness", "Edge Softness", "Edge Softness");
+        p->setHint("Resolution falloff toward the rim (subtle blur), zero at centre.");
+        p->setDefault(0.10); p->setRange(0.0, 1.0); p->setDisplayRange(0.0, 1.0); p->setIncrement(0.01);
+        opticsPage->addChild(*p);
+    }
+    {
+        OFX::DoubleParamDescriptor* p = p_Desc.defineDoubleParam(kParamVignette);
+        p->setLabels("Vignette", "Vignette", "Vignette");
+        p->setHint("Radial darkening toward the rim.");
+        p->setDefault(0.20); p->setRange(0.0, 1.0); p->setDisplayRange(0.0, 1.0); p->setIncrement(0.01);
+        opticsPage->addChild(*p);
     }
 }
 
