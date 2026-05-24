@@ -26,16 +26,14 @@
 #define kParamCircleScale     "circleScale"
 #define kParamFovLink         "fovLink"
 #define kParamCircleEdgeSoft  "circleEdgeSoftness"
-#define kParamRingStyle       "ringStyle"
-#define kParamRingFalloff     "ringFalloff"
 #define kParamSamplingMode    "samplingMode"
 #define kParamSuperSample     "superSample"
 #define kParamChromaticAberration "chromaticAberration"
+#define kParamCAMode          "caMode"
 #define kParamEdgeBlur        "edgeBlur"
 #define kParamVignette        "vignette"
 #define kParamHaloStrength    "haloStrength"
 #define kParamHaloThreshold   "haloThreshold"
-#define kParamHaloSize        "haloSize"
 #define kParamHaloSpectral    "haloSpectral"
 
 // Preset diagonal FOV (degrees): 0 = iPhone Ultra Wide, 1 = iPhone Main, 2 = Custom.
@@ -65,10 +63,10 @@ extern "C" void RunGenFisheyeKernel_CL(
 
 // Optics post pass
 extern "C" void RunGenFisheyeOptics(
-    void* p_Stream, int W, int H, float caAmount, float edgeBlur,
+    void* p_Stream, int W, int H, float caAmount, int caMode, float edgeBlur,
     float circleScale, float par, const float* base, float* out);
 extern "C" void RunGenFisheyeOptics_CL(
-    void* p_CmdQ, int W, int H, float caAmount, float edgeBlur,
+    void* p_CmdQ, int W, int H, float caAmount, int caMode, float edgeBlur,
     float circleScale, float par, const float* base, float* out);
 
 // Halo multi-pass (CUDA)
@@ -102,9 +100,9 @@ public:
     explicit GenFisheyeProcessor(OFX::ImageEffect& p_Instance)
         : OFX::ImageProcessor(p_Instance), _srcImg(nullptr),
           _fov(120.f), _ofov(150.f), _cscale(0.86f), _cedge(0.005f),
-          _falloff(0.5f), _par(1.f), _ringStyle(0), _samplingMode(2), _superSample(1),
-          _ca(0.15f), _edgeBlur(0.10f), _vig(0.20f),
-          _haloStr(0.5f), _haloThr(0.75f), _haloSize(0.3f), _haloSpec(0.5f) {}
+          _falloff(0.f), _par(1.f), _ringStyle(0), _samplingMode(2), _superSample(1),
+          _ca(0.15f), _caMode(1), _edgeBlur(0.10f), _vig(0.20f),
+          _haloStr(0.5f), _haloThr(0.75f), _haloSpec(0.5f) {}
 
     virtual void processImagesCUDA() override;
     virtual void processImagesOpenCL() override;
@@ -113,14 +111,14 @@ public:
     void setSrcImg(OFX::Image* p_SrcImg) { _srcImg = p_SrcImg; }
     void setParams(float fov, float ofov, float cscale, float cedge,
                    int ringStyle, float falloff, int samplingMode, int superSample, float par,
-                   float ca, float edgeBlur, float vignette,
-                   float haloStrength, float haloThreshold, float haloSize, float haloSpectral) {
+                   float ca, int caMode, float edgeBlur, float vignette,
+                   float haloStrength, float haloThreshold, float haloSpectral) {
         _fov = fov; _ofov = ofov; _cscale = cscale; _cedge = cedge;
         _ringStyle = ringStyle; _falloff = falloff;
         _samplingMode = samplingMode; _superSample = superSample; _par = par;
-        _ca = ca; _edgeBlur = edgeBlur; _vig = vignette;
+        _ca = ca; _caMode = caMode; _edgeBlur = edgeBlur; _vig = vignette;
         _haloStr = haloStrength; _haloThr = haloThreshold;
-        _haloSize = haloSize; _haloSpec = haloSpectral;
+        _haloSpec = haloSpectral;
     }
 
 private:
@@ -136,8 +134,10 @@ private:
     OFX::Image* _srcImg;
     float _fov, _ofov, _cscale, _cedge, _falloff, _par;
     int   _ringStyle, _samplingMode, _superSample;
-    float _ca, _edgeBlur, _vig;
-    float _haloStr, _haloThr, _haloSize, _haloSpec;
+    float _ca, _vig;
+    int   _caMode;
+    float _edgeBlur;
+    float _haloStr, _haloThr, _haloSpec;
 };
 
 void GenFisheyeProcessor::processImagesCUDA() {
@@ -167,7 +167,7 @@ void GenFisheyeProcessor::processImagesCUDA() {
         RunGenFisheyeKernel(_pCudaStream, W, H, _fov, _ofov, _cscale, _cedge,
                             _ringStyle, _falloff, _samplingMode, _superSample,
                             _vig, _par, in, base);
-        RunGenFisheyeOptics(_pCudaStream, W, H, _ca, _edgeBlur, _cscale, _par, base, out);
+        RunGenFisheyeOptics(_pCudaStream, W, H, _ca, _caMode, _edgeBlur, _cscale, _par, base, out);
         cudaFree(base);
         return;
     }
@@ -189,11 +189,11 @@ void GenFisheyeProcessor::processImagesCUDA() {
     float* cur = base;
     if (needOptics) {
         cudaMalloc((void**)&optBuf, bytes);
-        RunGenFisheyeOptics(_pCudaStream, W, H, _ca, _edgeBlur, _cscale, _par, base, optBuf);
+        RunGenFisheyeOptics(_pCudaStream, W, H, _ca, _caMode, _edgeBlur, _cscale, _par, base, optBuf);
         cur = optBuf;
     }
 
-    const float radiusPx = _haloSize * 0.15f * fminf((float)W, (float)H);
+    const float radiusPx = 0.045f * fminf((float)W, (float)H);
     RunGenFisheyeHaloExtract(_pCudaStream, W, H, _haloThr, _cscale, _par, cur, halo_a);
     RunGenFisheyeHaloBlurH(_pCudaStream, W, H, radiusPx, halo_a, halo_b);
     RunGenFisheyeHaloBlurVComposite(_pCudaStream, W, H, radiusPx, _haloStr,
@@ -233,7 +233,7 @@ void GenFisheyeProcessor::processImagesOpenCL() {
         RunGenFisheyeKernel_CL(_pOpenCLCmdQ, W, H, _fov, _ofov, _cscale, _cedge,
                                _ringStyle, _falloff, _samplingMode, _superSample,
                                _vig, _par, in, (float*)base);
-        RunGenFisheyeOptics_CL(_pOpenCLCmdQ, W, H, _ca, _edgeBlur, _cscale, _par, (float*)base, out);
+        RunGenFisheyeOptics_CL(_pOpenCLCmdQ, W, H, _ca, _caMode, _edgeBlur, _cscale, _par, (float*)base, out);
         clReleaseMemObject(base);
         return;
     }
@@ -251,11 +251,11 @@ void GenFisheyeProcessor::processImagesOpenCL() {
     cl_mem cur = base;
     if (needOptics) {
         optBuf = clCreateBuffer(ctx, CL_MEM_READ_WRITE, bytes, nullptr, nullptr);
-        RunGenFisheyeOptics_CL(_pOpenCLCmdQ, W, H, _ca, _edgeBlur, _cscale, _par, (float*)base, (float*)optBuf);
+        RunGenFisheyeOptics_CL(_pOpenCLCmdQ, W, H, _ca, _caMode, _edgeBlur, _cscale, _par, (float*)base, (float*)optBuf);
         cur = optBuf;
     }
 
-    const float radiusPx = _haloSize * 0.15f * fminf((float)W, (float)H);
+    const float radiusPx = 0.045f * fminf((float)W, (float)H);
     RunGenFisheyeHaloExtract_CL(_pOpenCLCmdQ, W, H, _haloThr, _cscale, _par, (float*)cur, (float*)halo_a);
     RunGenFisheyeHaloBlurH_CL(_pOpenCLCmdQ, W, H, radiusPx, (float*)halo_a, (float*)halo_b);
     RunGenFisheyeHaloBlurVComposite_CL(_pOpenCLCmdQ, W, H, radiusPx, _haloStr,
@@ -319,7 +319,7 @@ void GenFisheyeProcessor::multiThreadProcessImages(OfxRectI win) {
         cur = optBuf.data();
     }
 
-    const float radiusPx = _haloSize * 0.15f * fminf((float)W, (float)H);
+    const float radiusPx = 0.045f * fminf((float)W, (float)H);
     cpuHaloExtract(W, H, cur, halo_a.data());
     cpuHaloBlurH(W, H, radiusPx, halo_a.data(), halo_b.data());
     cpuHaloBlurVComposite(win, W, H, radiusPx, halo_b.data(), cur);
@@ -445,9 +445,30 @@ void GenFisheyeProcessor::cpuOptics(int W, int H, const float* base, float* out)
             float caPx   = fx_ramp(rho, _ca, 0.02f * minWH);
             float blurPx = fx_ramp(rho, _edgeBlur, 0.01f * minWH);
             float fx = (float)x + 0.5f, fy = (float)y + 0.5f;
-            float rr = optics_blur5(base, W, H, fx + caPx*cosp, fy + caPx*sinp, 0, blurPx);
-            float gg = optics_blur5(base, W, H, fx,             fy,            1, blurPx);
-            float bb = optics_blur5(base, W, H, fx - caPx*cosp, fy - caPx*sinp, 2, blurPx);
+            float rr, gg, bb;
+            if (_caMode == 0) {
+                // Simple: per-channel gaussian-disk at the CA radial offset
+                rr = gauss_disk(base, W, H, fx + caPx*cosp, fy + caPx*sinp, 0, blurPx);
+                gg = gauss_disk(base, W, H, fx,             fy,             1, blurPx);
+                bb = gauss_disk(base, W, H, fx - caPx*cosp, fy - caPx*sinp, 2, blurPx);
+            } else {
+                // Spectral: 9 wavelength taps along the radius; edge blur widens the spread.
+                const int N = 9;
+                float spread = caPx + blurPx;
+                float sR=0.f,sG=0.f,sB=0.f,swR=0.f,swG=0.f,swB=0.f;
+                for (int i=0;i<N;++i){
+                    float s = (float)i/(float)(N-1);
+                    float off = (s-0.5f)*2.0f*spread;        // blue inner .. red outer
+                    float wR = 1.0f-3.0f*fabsf(s-1.0f); if(wR<0.f)wR=0.f;
+                    float wG = 1.0f-3.0f*fabsf(s-0.5f); if(wG<0.f)wG=0.f;
+                    float wB = 1.0f-3.0f*fabsf(s-0.0f); if(wB<0.f)wB=0.f;
+                    float sx2=fx+off*cosp, sy2=fy+off*sinp;
+                    sR+=wR*sample_channel(base,W,H,sx2,sy2,0,0); swR+=wR;
+                    sG+=wG*sample_channel(base,W,H,sx2,sy2,1,0); swG+=wG;
+                    sB+=wB*sample_channel(base,W,H,sx2,sy2,2,0); swB+=wB;
+                }
+                rr=(swR>1e-6f)?sR/swR:0.f; gg=(swG>1e-6f)?sG/swG:0.f; bb=(swB>1e-6f)?sB/swB:0.f;
+            }
             float aa = sample_channel(base, W, H, fx, fy, 3, 0);
             int o = (y*W + x)*4;
             out[o]=rr; out[o+1]=gg; out[o+2]=bb; out[o+3]=aa;
@@ -560,16 +581,14 @@ private:
     OFX::DoubleParam* _outputFov;
     OFX::DoubleParam* _circleScale;
     OFX::DoubleParam* _circleEdgeSoft;
-    OFX::ChoiceParam* _ringStyle;
-    OFX::DoubleParam* _ringFalloff;
     OFX::ChoiceParam* _samplingMode;
     OFX::ChoiceParam* _superSample;
     OFX::DoubleParam* _chromatic;
+    OFX::ChoiceParam* _caModeParam;
     OFX::DoubleParam* _edgeBlurParam;
     OFX::DoubleParam* _vignetteParam;
     OFX::DoubleParam* _haloStrength;
     OFX::DoubleParam* _haloThreshold;
-    OFX::DoubleParam* _haloSize;
     OFX::DoubleParam* _haloSpectral;
 };
 
@@ -584,16 +603,14 @@ GenFisheyePlugin::GenFisheyePlugin(OfxImageEffectHandle p_Handle)
     _outputFov      = fetchDoubleParam(kParamOutputFOV);
     _circleScale    = fetchDoubleParam(kParamCircleScale);
     _circleEdgeSoft = fetchDoubleParam(kParamCircleEdgeSoft);
-    _ringStyle      = fetchChoiceParam(kParamRingStyle);
-    _ringFalloff    = fetchDoubleParam(kParamRingFalloff);
     _samplingMode   = fetchChoiceParam(kParamSamplingMode);
     _superSample    = fetchChoiceParam(kParamSuperSample);
     _chromatic      = fetchDoubleParam(kParamChromaticAberration);
+    _caModeParam    = fetchChoiceParam(kParamCAMode);
     _edgeBlurParam  = fetchDoubleParam(kParamEdgeBlur);
     _vignetteParam  = fetchDoubleParam(kParamVignette);
     _haloStrength   = fetchDoubleParam(kParamHaloStrength);
     _haloThreshold  = fetchDoubleParam(kParamHaloThreshold);
-    _haloSize       = fetchDoubleParam(kParamHaloSize);
     _haloSpectral   = fetchDoubleParam(kParamHaloSpectral);
 
     bool linked0 = true;
@@ -622,25 +639,23 @@ void GenFisheyePlugin::setupAndProcess(GenFisheyeProcessor& p_Proc, const OFX::R
     std::unique_ptr<OFX::Image> dst(_dstClip->fetchImage(p_Args.time));
     std::unique_ptr<OFX::Image> src(_srcClip->fetchImage(p_Args.time));
 
-    int lensIdx = 0, ringStyle = 0, samplingMode = 0, superSample = 0;
-    double customFov, outputFovSlider, cscale, cedge, falloff;
+    int lensIdx = 0, samplingMode = 0, superSample = 0, caMode = 1;
+    double customFov, outputFovSlider, cscale, cedge;
     double ca, edgeBlur, vignette;
-    double haloStrength, haloThreshold, haloSize, haloSpectral;
+    double haloStrength, haloThreshold, haloSpectral;
     _sourceLens->getValueAtTime(p_Args.time, lensIdx);
     _customFov->getValueAtTime(p_Args.time, customFov);
     _outputFov->getValueAtTime(p_Args.time, outputFovSlider);
     _circleScale->getValueAtTime(p_Args.time, cscale);
     _circleEdgeSoft->getValueAtTime(p_Args.time, cedge);
-    _ringStyle->getValueAtTime(p_Args.time, ringStyle);
-    _ringFalloff->getValueAtTime(p_Args.time, falloff);
     _samplingMode->getValueAtTime(p_Args.time, samplingMode);
     _superSample->getValueAtTime(p_Args.time, superSample);
     _chromatic->getValueAtTime(p_Args.time, ca);
+    _caModeParam->getValueAtTime(p_Args.time, caMode);
     _edgeBlurParam->getValueAtTime(p_Args.time, edgeBlur);
     _vignetteParam->getValueAtTime(p_Args.time, vignette);
     _haloStrength->getValueAtTime(p_Args.time, haloStrength);
     _haloThreshold->getValueAtTime(p_Args.time, haloThreshold);
-    _haloSize->getValueAtTime(p_Args.time, haloSize);
     _haloSpectral->getValueAtTime(p_Args.time, haloSpectral);
 
     bool fovLink = true;
@@ -652,10 +667,10 @@ void GenFisheyePlugin::setupAndProcess(GenFisheyeProcessor& p_Proc, const OFX::R
     if (par <= 0.0f) par = 1.0f;
 
     p_Proc.setParams(fovSource, fovOut, (float)cscale, (float)cedge,
-                     ringStyle, (float)falloff, samplingMode, superSample, par,
-                     (float)ca, (float)edgeBlur, (float)vignette,
+                     0, 0.0f, samplingMode, superSample, par,
+                     (float)ca, caMode, (float)edgeBlur, (float)vignette,
                      (float)haloStrength, (float)haloThreshold,
-                     (float)haloSize, (float)haloSpectral);
+                     (float)haloSpectral);
     p_Proc.setDstImg(dst.get());
     p_Proc.setSrcImg(src.get());
     p_Proc.setRenderWindow(p_Args.renderWindow);
@@ -775,28 +790,6 @@ void GenFisheyeFactory::describeInContext(OFX::ImageEffectDescriptor& p_Desc, OF
         lensPage->addChild(*p);
     }
 
-    // ---- Page: Ring ----
-    OFX::PageParamDescriptor* ringPage = p_Desc.definePageParam("Ring");
-    {
-        OFX::ChoiceParamDescriptor* c = p_Desc.defineChoiceParam(kParamRingStyle);
-        c->setLabels("Ring Style", "Ring Style", "Ring Style");
-        c->setHint("How the synthesised peripheral ring is filled.");
-        c->appendOption("Mirror"); // 0
-        c->appendOption("Black");  // 1
-        c->setDefault(0);
-        ringPage->addChild(*c);
-    }
-    {
-        OFX::DoubleParamDescriptor* p = p_Desc.defineDoubleParam(kParamRingFalloff);
-        p->setLabels("Ring Falloff", "Ring Falloff", "Ring Falloff");
-        p->setHint("Darken + soften of the synthetic ring toward the circle rim. 0 = mirror to rim, 1 = quick fade to black.");
-        p->setDefault(0.5);
-        p->setRange(0.0, 1.0);
-        p->setDisplayRange(0.0, 1.0);
-        p->setIncrement(0.01);
-        ringPage->addChild(*p);
-    }
-
     // ---- Page: Quality ----
     OFX::PageParamDescriptor* qualityPage = p_Desc.definePageParam("Quality");
     {
@@ -830,6 +823,15 @@ void GenFisheyeFactory::describeInContext(OFX::ImageEffectDescriptor& p_Desc, OF
         opticsPage->addChild(*p);
     }
     {
+        OFX::ChoiceParamDescriptor* c = p_Desc.defineChoiceParam(kParamCAMode);
+        c->setLabels("CA Mode", "CA Mode", "CA Mode");
+        c->setHint("Chromatic aberration model. Simple = R/B split; Spectral = smooth rainbow.");
+        c->appendOption("Simple");   // 0
+        c->appendOption("Spectral"); // 1
+        c->setDefault(1);
+        opticsPage->addChild(*c);
+    }
+    {
         OFX::DoubleParamDescriptor* p = p_Desc.defineDoubleParam(kParamEdgeBlur);
         p->setLabels("Edge Blur", "Edge Blur", "Edge Blur");
         p->setHint("Resolution falloff toward the rim (radial blur), zero at centre.");
@@ -858,13 +860,6 @@ void GenFisheyeFactory::describeInContext(OFX::ImageEffectDescriptor& p_Desc, OF
         p->setLabels("Halo Threshold", "Halo Threshold", "Halo Threshold");
         p->setHint("Brightness above which rim content blooms into the halo.");
         p->setDefault(0.75); p->setRange(0.0, 1.0); p->setDisplayRange(0.0, 1.0); p->setIncrement(0.01);
-        haloPage->addChild(*p);
-    }
-    {
-        OFX::DoubleParamDescriptor* p = p_Desc.defineDoubleParam(kParamHaloSize);
-        p->setLabels("Halo Size", "Halo Size", "Halo Size");
-        p->setHint("Halo blur radius (resolution-independent).");
-        p->setDefault(0.3); p->setRange(0.0, 1.0); p->setDisplayRange(0.0, 1.0); p->setIncrement(0.01);
         haloPage->addChild(*p);
     }
     {

@@ -139,35 +139,53 @@ extern "C" void RunGenFisheyeKernel(
 // Optics — screen-space CA + radial edge blur post pass. v2.1.0.
 // ============================================================================
 __global__ void GenFisheyeOpticsKernel(
-    int W, int H, float caAmount, float edgeBlur, float circleScale, float par,
+    int W, int H, float caAmount, int caMode, float edgeBlur, float circleScale, float par,
     const float* base, float* out)
 {
-    const int x = blockIdx.x * blockDim.x + threadIdx.x;
-    const int y = blockIdx.y * blockDim.y + threadIdx.y;
-    if (x >= W || y >= H) return;
-    const float adisp = ((float)W * par) / (float)H;
-    const float Rc = fmaxf(circleScale * adisp * 0.5f, 1e-4f);
-    const float minWH = fminf((float)W, (float)H);
-    float px = ((float)x + 0.5f) / (float)W;
-    float py = ((float)y + 0.5f) / (float)H;
-    float hx = (px - 0.5f) * adisp;
-    float hy = (py - 0.5f);
-    float rho = sqrtf(hx*hx + hy*hy) / Rc;
-    float phi = atan2f(hy, hx);
-    float cosp = cosf(phi), sinp = sinf(phi);
-    float caPx   = fx_ramp(rho, caAmount,  0.02f * minWH);
-    float blurPx = fx_ramp(rho, edgeBlur,  0.01f * minWH);
-    float fx = (float)x + 0.5f, fy = (float)y + 0.5f;
-    float rr = optics_blur5(base, W, H, fx + caPx*cosp, fy + caPx*sinp, 0, blurPx);
-    float gg = optics_blur5(base, W, H, fx,             fy,            1, blurPx);
-    float bb = optics_blur5(base, W, H, fx - caPx*cosp, fy - caPx*sinp, 2, blurPx);
-    float aa = sample_channel(base, W, H, fx, fy, 3, 0);
-    int o = (y*W + x)*4;
+    const int x = blockIdx.x*blockDim.x+threadIdx.x;
+    const int y = blockIdx.y*blockDim.y+threadIdx.y;
+    if (x>=W||y>=H) return;
+    const float adisp=((float)W*par)/(float)H;
+    const float Rc=fmaxf(circleScale*adisp*0.5f,1e-4f);
+    const float minWH=fminf((float)W,(float)H);
+    float px=((float)x+0.5f)/(float)W, py=((float)y+0.5f)/(float)H;
+    float hx=(px-0.5f)*adisp, hy=(py-0.5f);
+    float rho=sqrtf(hx*hx+hy*hy)/Rc;
+    float phi=atan2f(hy,hx); float cosp=cosf(phi), sinp=sinf(phi);
+    float caPx   = fx_ramp(rho, caAmount, 0.02f*minWH);
+    float blurPx = fx_ramp(rho, edgeBlur, 0.01f*minWH);
+    float fx=(float)x+0.5f, fy=(float)y+0.5f;
+    float rr, gg, bb;
+    if (caMode == 0) {
+        // Simple: per-channel gaussian-disk at the CA radial offset
+        rr = gauss_disk(base,W,H, fx+caPx*cosp, fy+caPx*sinp, 0, blurPx);
+        gg = gauss_disk(base,W,H, fx,           fy,           1, blurPx);
+        bb = gauss_disk(base,W,H, fx-caPx*cosp, fy-caPx*sinp, 2, blurPx);
+    } else {
+        // Spectral: 9 wavelength taps along the radius; edge blur widens the spread.
+        const int N = 9;
+        float spread = caPx + blurPx;
+        float sR=0.f,sG=0.f,sB=0.f,swR=0.f,swG=0.f,swB=0.f;
+        for (int i=0;i<N;++i){
+            float s = (float)i/(float)(N-1);
+            float off = (s-0.5f)*2.0f*spread;        // blue inner .. red outer
+            float wR = 1.0f-3.0f*fabsf(s-1.0f); if(wR<0.f)wR=0.f;
+            float wG = 1.0f-3.0f*fabsf(s-0.5f); if(wG<0.f)wG=0.f;
+            float wB = 1.0f-3.0f*fabsf(s-0.0f); if(wB<0.f)wB=0.f;
+            float sx2=fx+off*cosp, sy2=fy+off*sinp;
+            sR+=wR*sample_channel(base,W,H,sx2,sy2,0,0); swR+=wR;
+            sG+=wG*sample_channel(base,W,H,sx2,sy2,1,0); swG+=wG;
+            sB+=wB*sample_channel(base,W,H,sx2,sy2,2,0); swB+=wB;
+        }
+        rr=(swR>1e-6f)?sR/swR:0.f; gg=(swG>1e-6f)?sG/swG:0.f; bb=(swB>1e-6f)?sB/swB:0.f;
+    }
+    float aa = sample_channel(base,W,H,fx,fy,3,0);
+    int o=(y*W+x)*4;
     out[o]=rr; out[o+1]=gg; out[o+2]=bb; out[o+3]=aa;
 }
 
 extern "C" void RunGenFisheyeOptics(
-    void* p_Stream, int W, int H, float caAmount, float edgeBlur,
+    void* p_Stream, int W, int H, float caAmount, int caMode, float edgeBlur,
     float circleScale, float par, const float* base, float* out)
 {
     dim3 threads(16, 16, 1);
@@ -175,7 +193,7 @@ extern "C" void RunGenFisheyeOptics(
                 (H + threads.y - 1) / threads.y, 1);
     cudaStream_t stream = static_cast<cudaStream_t>(p_Stream);
     GenFisheyeOpticsKernel<<<blocks, threads, 0, stream>>>(
-        W, H, caAmount, edgeBlur, circleScale, par, base, out);
+        W, H, caAmount, caMode, edgeBlur, circleScale, par, base, out);
 }
 
 // ============================================================================

@@ -193,17 +193,22 @@ DLF_DEV_HOST float halo_bright(float luma, float threshold) {
     return (b < 0.0f) ? 0.0f : b;
 }
 
-// Screen-space isotropic 5-tap blur of `img` at pixel (fx,fy), channel c,
-// pixel radius r (bilinear taps). r<=0.01 -> single sharp tap.
-DLF_DEV_HOST float optics_blur5(const float* img, int W, int H,
-                                float fx, float fy, int c, float r) {
+// 9-tap gaussian-weighted disk blur of `img` at pixel (fx,fy), channel c,
+// pixel radius r (bilinear taps): centre (w=1) + 8 ring taps (w=0.5). r<=0.01 -> sharp.
+DLF_DEV_HOST float gauss_disk(const float* img, int W, int H,
+                              float fx, float fy, int c, float r) {
     if (r <= 0.01f) return sample_channel(img, W, H, fx, fy, c, 0);
-    float a  = sample_channel(img, W, H, fx,     fy,     c, 0);
-    a       += sample_channel(img, W, H, fx + r, fy,     c, 0);
-    a       += sample_channel(img, W, H, fx - r, fy,     c, 0);
-    a       += sample_channel(img, W, H, fx,     fy + r, c, 0);
-    a       += sample_channel(img, W, H, fx,     fy - r, c, 0);
-    return a * 0.2f;
+    const float k = 0.70710678f;          // diagonal unit
+    float acc = sample_channel(img, W, H, fx, fy, c, 0);          // centre, w=1
+    acc += 0.5f*sample_channel(img, W, H, fx + r,   fy,     c, 0);
+    acc += 0.5f*sample_channel(img, W, H, fx - r,   fy,     c, 0);
+    acc += 0.5f*sample_channel(img, W, H, fx,       fy + r, c, 0);
+    acc += 0.5f*sample_channel(img, W, H, fx,       fy - r, c, 0);
+    acc += 0.5f*sample_channel(img, W, H, fx + r*k, fy + r*k, c, 0);
+    acc += 0.5f*sample_channel(img, W, H, fx - r*k, fy + r*k, c, 0);
+    acc += 0.5f*sample_channel(img, W, H, fx + r*k, fy - r*k, c, 0);
+    acc += 0.5f*sample_channel(img, W, H, fx - r*k, fy - r*k, c, 0);
+    return acc / 5.0f;                     // 1 + 8*0.5
 }
 
 #endif // DOMELENS_SHARED_MATH_H

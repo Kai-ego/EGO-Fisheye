@@ -134,15 +134,20 @@ inline float sample_channel(__global const float* img, int W, int H,
     return sample_lanczos4(img, W, H, fx, fy, c);
 }
 
-inline float optics_blur5(__global const float* img, int W, int H,
-                          float fx, float fy, int c, float r) {
+inline float gauss_disk(__global const float* img, int W, int H,
+                        float fx, float fy, int c, float r) {
     if (r <= 0.01f) return sample_channel(img, W, H, fx, fy, c, 0);
-    float a  = sample_channel(img, W, H, fx,     fy,     c, 0);
-    a       += sample_channel(img, W, H, fx + r, fy,     c, 0);
-    a       += sample_channel(img, W, H, fx - r, fy,     c, 0);
-    a       += sample_channel(img, W, H, fx,     fy + r, c, 0);
-    a       += sample_channel(img, W, H, fx,     fy - r, c, 0);
-    return a * 0.2f;
+    float k = 0.70710678f;                // diagonal unit
+    float acc = sample_channel(img, W, H, fx, fy, c, 0);          // centre, w=1
+    acc += 0.5f*sample_channel(img, W, H, fx + r,   fy,     c, 0);
+    acc += 0.5f*sample_channel(img, W, H, fx - r,   fy,     c, 0);
+    acc += 0.5f*sample_channel(img, W, H, fx,       fy + r, c, 0);
+    acc += 0.5f*sample_channel(img, W, H, fx,       fy - r, c, 0);
+    acc += 0.5f*sample_channel(img, W, H, fx + r*k, fy + r*k, c, 0);
+    acc += 0.5f*sample_channel(img, W, H, fx - r*k, fy + r*k, c, 0);
+    acc += 0.5f*sample_channel(img, W, H, fx + r*k, fy - r*k, c, 0);
+    acc += 0.5f*sample_channel(img, W, H, fx - r*k, fy - r*k, c, 0);
+    return acc / 5.0f;                     // 1 + 8*0.5
 }
 
 inline float vignette_factor(float rho, float amount) {
@@ -264,30 +269,48 @@ __kernel void GenFisheyeKernel(
 
 // Optics: screen-space CA + radial edge blur post pass.
 __kernel void GenFisheyeOpticsKernel(
-    int W, int H, float caAmount, float edgeBlur, float circleScale, float par,
+    int W, int H, float caAmount, int caMode, float edgeBlur, float circleScale, float par,
     __global const float* base, __global float* out)
 {
     int x = get_global_id(0);
     int y = get_global_id(1);
-    if (x >= W || y >= H) return;
-    float adisp = ((float)W * par) / (float)H;
-    float Rc = max(circleScale * adisp * 0.5f, 1e-4f);
-    float minWH = min((float)W, (float)H);
-    float px = ((float)x + 0.5f) / (float)W;
-    float py = ((float)y + 0.5f) / (float)H;
-    float hx = (px - 0.5f) * adisp;
-    float hy = (py - 0.5f);
-    float rho = sqrt(hx*hx + hy*hy) / Rc;
-    float phi = atan2(hy, hx);
-    float cosp = cos(phi), sinp = sin(phi);
-    float caPx   = fx_ramp(rho, caAmount,  0.02f * minWH);
-    float blurPx = fx_ramp(rho, edgeBlur,  0.01f * minWH);
-    float fx = (float)x + 0.5f, fy = (float)y + 0.5f;
-    float rr = optics_blur5(base, W, H, fx + caPx*cosp, fy + caPx*sinp, 0, blurPx);
-    float gg = optics_blur5(base, W, H, fx,             fy,            1, blurPx);
-    float bb = optics_blur5(base, W, H, fx - caPx*cosp, fy - caPx*sinp, 2, blurPx);
-    float aa = sample_channel(base, W, H, fx, fy, 3, 0);
-    int o = (y*W + x)*4;
+    if (x>=W||y>=H) return;
+    float adisp=((float)W*par)/(float)H;
+    float Rc=max(circleScale*adisp*0.5f,1e-4f);
+    float minWH=min((float)W,(float)H);
+    float px=((float)x+0.5f)/(float)W, py=((float)y+0.5f)/(float)H;
+    float hx=(px-0.5f)*adisp, hy=(py-0.5f);
+    float rho=sqrt(hx*hx+hy*hy)/Rc;
+    float phi=atan2(hy,hx); float cosp=cos(phi), sinp=sin(phi);
+    float caPx   = fx_ramp(rho, caAmount, 0.02f*minWH);
+    float blurPx = fx_ramp(rho, edgeBlur, 0.01f*minWH);
+    float fx=(float)x+0.5f, fy=(float)y+0.5f;
+    float rr, gg, bb;
+    if (caMode == 0) {
+        // Simple: per-channel gaussian-disk at the CA radial offset
+        rr = gauss_disk(base,W,H, fx+caPx*cosp, fy+caPx*sinp, 0, blurPx);
+        gg = gauss_disk(base,W,H, fx,           fy,           1, blurPx);
+        bb = gauss_disk(base,W,H, fx-caPx*cosp, fy-caPx*sinp, 2, blurPx);
+    } else {
+        // Spectral: 9 wavelength taps along the radius; edge blur widens the spread.
+        const int N = 9;
+        float spread = caPx + blurPx;
+        float sR=0.f,sG=0.f,sB=0.f,swR=0.f,swG=0.f,swB=0.f;
+        for (int i=0;i<N;++i){
+            float s = (float)i/(float)(N-1);
+            float off = (s-0.5f)*2.0f*spread;        // blue inner .. red outer
+            float wR = 1.0f-3.0f*fabs(s-1.0f); if(wR<0.f)wR=0.f;
+            float wG = 1.0f-3.0f*fabs(s-0.5f); if(wG<0.f)wG=0.f;
+            float wB = 1.0f-3.0f*fabs(s-0.0f); if(wB<0.f)wB=0.f;
+            float sx2=fx+off*cosp, sy2=fy+off*sinp;
+            sR+=wR*sample_channel(base,W,H,sx2,sy2,0,0); swR+=wR;
+            sG+=wG*sample_channel(base,W,H,sx2,sy2,1,0); swG+=wG;
+            sB+=wB*sample_channel(base,W,H,sx2,sy2,2,0); swB+=wB;
+        }
+        rr=(swR>1e-6f)?sR/swR:0.f; gg=(swG>1e-6f)?sG/swG:0.f; bb=(swB>1e-6f)?sB/swB:0.f;
+    }
+    float aa = sample_channel(base,W,H,fx,fy,3,0);
+    int o=(y*W+x)*4;
     out[o]=rr; out[o+1]=gg; out[o+2]=bb; out[o+3]=aa;
 }
 
@@ -496,7 +519,7 @@ extern "C" void RunGenFisheyeKernel_CL(
 }
 
 extern "C" void RunGenFisheyeOptics_CL(
-    void* p_CmdQ, int W, int H, float caAmount, float edgeBlur,
+    void* p_CmdQ, int W, int H, float caAmount, int caMode, float edgeBlur,
     float circleScale, float par, const float* base, float* out)
 {
     cl_command_queue cmdQ = static_cast<cl_command_queue>(p_CmdQ);
@@ -511,6 +534,7 @@ extern "C" void RunGenFisheyeOptics_CL(
     err |= clSetKernelArg(kc->optics_kernel, i++, sizeof(int),    &W);
     err |= clSetKernelArg(kc->optics_kernel, i++, sizeof(int),    &H);
     err |= clSetKernelArg(kc->optics_kernel, i++, sizeof(float),  &caAmount);
+    err |= clSetKernelArg(kc->optics_kernel, i++, sizeof(int),    &caMode);
     err |= clSetKernelArg(kc->optics_kernel, i++, sizeof(float),  &edgeBlur);
     err |= clSetKernelArg(kc->optics_kernel, i++, sizeof(float),  &circleScale);
     err |= clSetKernelArg(kc->optics_kernel, i++, sizeof(float),  &par);
