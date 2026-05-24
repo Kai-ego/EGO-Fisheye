@@ -182,4 +182,48 @@ DLF_DEV_HOST float bloom_threshold_softknee(float luma, float threshold, float k
     return t * t * kneeWidth;
 }
 
+// ============================================================================
+// Generative Fisheye (rectilinear source -> equisolid 180° output) helpers.
+// ============================================================================
+
+// Inverse equisolid for a 180° output: normalised circle radius rho in [0,1]
+// -> world ray angle theta in [0, PI/2]. rho=1 -> 90°.
+DLF_DEV_HOST float equisolid_inverse(float rho) {
+    if (rho <= 0.0f) return 0.0f;
+    if (rho >= 1.0f) rho = 1.0f;
+    const float SIN45 = 0.70710678118654752440f;
+    float s = rho * SIN45;
+    if (s > 1.0f) s = 1.0f;
+    return 2.0f * asinf(s);
+}
+
+// Forward equisolid for a 180° output: world ray angle theta -> normalised
+// circle radius rho. Inverse of equisolid_inverse on [0, PI/2].
+DLF_DEV_HOST float equisolid_forward(float theta) {
+    const float SIN45 = 0.70710678118654752440f;
+    return sinf(theta * 0.5f) / SIN45;
+}
+
+// Source rect half-extents with the half-diagonal normalised to 1, from the
+// display aspect a = (W * par) / H.
+DLF_DEV_HOST float source_halfW(float a) { return a / sqrtf(a*a + 1.0f); }
+DLF_DEV_HOST float source_halfH(float a) { return 1.0f / sqrtf(a*a + 1.0f); }
+
+// Source-plane radius for a world ray angle theta_out, given the rectilinear
+// diagonal scale K = tan(theta_s). Clamps theta to 89.5° to avoid tan blow-up.
+DLF_DEV_HOST float genfish_r_src(float theta_out, float K) {
+    const float TMAX = 1.56207f; // 89.5° in radians
+    float t = (theta_out > TMAX) ? TMAX : theta_out;
+    return tanf(t) / fmaxf(K, 1e-6f);
+}
+
+// Radius along azimuth (cosp,sinp) at which a ray exits the source rect
+// [-halfW,halfW] x [-halfH,halfH].
+DLF_DEV_HOST float ring_boundary(float cosp, float sinp, float halfW, float halfH) {
+    float ac = fabsf(cosp), as = fabsf(sinp);
+    float bx = (ac > 1e-6f) ? halfW / ac : 1e30f;
+    float by = (as > 1e-6f) ? halfH / as : 1e30f;
+    return fminf(bx, by);
+}
+
 #endif // DOMELENS_SHARED_MATH_H

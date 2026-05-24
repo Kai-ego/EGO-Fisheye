@@ -127,6 +127,27 @@ int main() {
     check("sphere_project r=0.9 strength=1",           sphere_project(0.9f, 1.0f), 0.9f + 1.0f * (0.5708f*0.9f - 0.6460f*0.729f + 0.0797f*0.59049f), 1e-5f);
     check("sphere_project r=0.99 strength=3 capped 1", sphere_project(0.99f, 3.0f), 1.0f, 1e-5f);
 
+    // ---- Generative Fisheye helpers ----
+    const float PI = 3.14159265358979323846f;
+    check("equisolid_inverse(0) -> 0",        equisolid_inverse(0.0f), 0.0f, 1e-6f);
+    check("equisolid_inverse(1) -> PI/2",     equisolid_inverse(1.0f), PI*0.5f, 1e-5f);
+    check("equisolid_inverse(0.5)",           equisolid_inverse(0.5f),
+          2.0f*std::asin(0.5f*0.70710678f), 1e-5f);
+    check("equisolid_forward(PI/2) -> 1",     equisolid_forward(PI*0.5f), 1.0f, 1e-5f);
+    check("equisolid round-trip rho=0.5",     equisolid_forward(equisolid_inverse(0.5f)), 0.5f, 1e-5f);
+
+    check("source_halfW(16:9)",  source_halfW(16.0f/9.0f), 0.87158f, 1e-4f);
+    check("source_halfH(16:9)",  source_halfH(16.0f/9.0f), 0.49026f, 1e-4f);
+    check("source_halfW(4:3)",   source_halfW(4.0f/3.0f),  0.80000f, 1e-4f);
+    check("source_halfH(4:3)",   source_halfH(4.0f/3.0f),  0.60000f, 1e-4f);
+    check("source_halfW(3:2)",   source_halfW(3.0f/2.0f),  0.83205f, 1e-4f);
+    check("source_halfH(3:2)",   source_halfH(3.0f/2.0f),  0.55470f, 1e-4f);
+
+    check("genfish_r_src(60deg, tan60) -> 1", genfish_r_src(PI/3.0f, std::tan(PI/3.0f)), 1.0f, 1e-4f);
+
+    check("ring_boundary axis +x",   ring_boundary(1.0f, 0.0f, 0.8f, 0.6f), 0.8f, 1e-5f);
+    check("ring_boundary 45deg",     ring_boundary(0.70710678f, 0.70710678f, 0.8f, 0.6f), 0.84853f, 1e-4f);
+
     if (g_failures == 0) {
         std::printf("\nAll math checks passed.\n");
         return 0;
