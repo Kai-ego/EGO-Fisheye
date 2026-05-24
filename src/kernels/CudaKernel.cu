@@ -136,3 +136,122 @@ extern "C" void RunGenFisheyeKernel(
         caAmount, edgeSoft, vignette,
         par, input, output);
 }
+
+// ============================================================================
+// Halo — spectral rim bloom (separable-gaussian multi-pass). v2.1.0.
+// ============================================================================
+
+// Extract: rim-gated bright pixels, with per-channel radial spectral offset.
+__global__ void GenFisheyeHaloExtractKernel(
+    int W, int H, float threshold, float spectral, float circleScale, float par,
+    const float* base, float* halo_src)
+{
+    const int x = blockIdx.x * blockDim.x + threadIdx.x;
+    const int y = blockIdx.y * blockDim.y + threadIdx.y;
+    if (x >= W || y >= H) return;
+    const float adisp = ((float)W * par) / (float)H;
+    const float Rc = fmaxf(circleScale * adisp * 0.5f, 1e-4f);
+    float px = ((float)x + 0.5f) / (float)W;
+    float py = ((float)y + 0.5f) / (float)H;
+    float hx = (px - 0.5f) * adisp;
+    float hy = (py - 0.5f);
+    float rho = sqrtf(hx*hx + hy*hy) / Rc;
+    float phi = atan2f(hy, hx);
+    float cosp = cosf(phi), sinp = sinf(phi);
+    float rim = halo_rim_mask(rho);
+    int idx = (y * W + x) * 4;
+    float luma = 0.299f*base[idx] + 0.587f*base[idx+1] + 0.114f*base[idx+2];
+    float factor = halo_bright(luma, threshold) * rim;
+    float specPx = fx_ramp(rho, spectral, 8.0f);  // MAX_SPEC_PX
+    float rC = sample_channel(base, W, H, ((float)x+0.5f) + specPx*cosp, ((float)y+0.5f) + specPx*sinp, 0, 0);
+    float gC = base[idx+1];
+    float bC = sample_channel(base, W, H, ((float)x+0.5f) - specPx*cosp, ((float)y+0.5f) - specPx*sinp, 2, 0);
+    halo_src[idx+0] = rC * factor;
+    halo_src[idx+1] = gC * factor;
+    halo_src[idx+2] = bC * factor;
+    halo_src[idx+3] = factor;
+}
+
+// Separable Gaussian, horizontal, RGB(+factor in A) — adapted from e00a338 BloomH.
+__global__ void GenFisheyeHaloBlurHKernel(
+    int W, int H, float radius, const float* in, float* out)
+{
+    const int x = blockIdx.x * blockDim.x + threadIdx.x;
+    const int y = blockIdx.y * blockDim.y + threadIdx.y;
+    if (x >= W || y >= H) return;
+    int R = (int)ceilf(radius);
+    float sigma = radius / 3.0f;
+    float sR=0,sG=0,sB=0,sA=0,wsum=0;
+    for (int i = -R; i <= R; ++i) {
+        int xx = x + i; if (xx < 0 || xx >= W) continue;
+        float w = gaussian_weight((float)i, sigma);
+        int idx = (y*W + xx)*4;
+        sR+=in[idx]*w; sG+=in[idx+1]*w; sB+=in[idx+2]*w; sA+=in[idx+3]*w; wsum+=w;
+    }
+    float iw = (wsum>1e-6f)?1.0f/wsum:0.0f;
+    int o=(y*W+x)*4;
+    out[o]=sR*iw; out[o+1]=sG*iw; out[o+2]=sB*iw; out[o+3]=sA*iw;
+}
+
+// Separable Gaussian, vertical, then additive composite over base with alpha raise.
+__global__ void GenFisheyeHaloBlurVCompositeKernel(
+    int W, int H, float radius, float strength,
+    const float* halo_h, const float* base, float* out)
+{
+    const int x = blockIdx.x * blockDim.x + threadIdx.x;
+    const int y = blockIdx.y * blockDim.y + threadIdx.y;
+    if (x >= W || y >= H) return;
+    int R = (int)ceilf(radius);
+    float sigma = radius / 3.0f;
+    float sR=0,sG=0,sB=0,wsum=0;
+    for (int j = -R; j <= R; ++j) {
+        int yy = y + j; if (yy < 0 || yy >= H) continue;
+        float w = gaussian_weight((float)j, sigma);
+        int idx = (yy*W + x)*4;
+        sR+=halo_h[idx]*w; sG+=halo_h[idx+1]*w; sB+=halo_h[idx+2]*w; wsum+=w;
+    }
+    float iw = (wsum>1e-6f)?1.0f/wsum:0.0f;
+    float hR=sR*iw*strength, hG=sG*iw*strength, hB=sB*iw*strength;
+    float hLum = 0.299f*hR + 0.587f*hG + 0.114f*hB;
+    int o=(y*W+x)*4;
+    out[o+0] = base[o+0] + hR;
+    out[o+1] = base[o+1] + hG;
+    out[o+2] = base[o+2] + hB;
+    float ba = base[o+3];
+    out[o+3] = (hLum > ba) ? hLum : ba;
+}
+
+extern "C" void RunGenFisheyeHaloExtract(
+    void* p_Stream, int W, int H, float threshold, float spectral,
+    float circleScale, float par, const float* base, float* halo_src)
+{
+    dim3 threads(16, 16, 1);
+    dim3 blocks((W + threads.x - 1) / threads.x,
+                (H + threads.y - 1) / threads.y, 1);
+    cudaStream_t stream = static_cast<cudaStream_t>(p_Stream);
+    GenFisheyeHaloExtractKernel<<<blocks, threads, 0, stream>>>(
+        W, H, threshold, spectral, circleScale, par, base, halo_src);
+}
+
+extern "C" void RunGenFisheyeHaloBlurH(
+    void* p_Stream, int W, int H, float radius, const float* in, float* out)
+{
+    dim3 threads(16, 16, 1);
+    dim3 blocks((W + threads.x - 1) / threads.x,
+                (H + threads.y - 1) / threads.y, 1);
+    cudaStream_t stream = static_cast<cudaStream_t>(p_Stream);
+    GenFisheyeHaloBlurHKernel<<<blocks, threads, 0, stream>>>(
+        W, H, radius, in, out);
+}
+
+extern "C" void RunGenFisheyeHaloBlurVComposite(
+    void* p_Stream, int W, int H, float radius, float strength,
+    const float* halo_h, const float* base, float* out)
+{
+    dim3 threads(16, 16, 1);
+    dim3 blocks((W + threads.x - 1) / threads.x,
+                (H + threads.y - 1) / threads.y, 1);
+    cudaStream_t stream = static_cast<cudaStream_t>(p_Stream);
+    GenFisheyeHaloBlurVCompositeKernel<<<blocks, threads, 0, stream>>>(
+        W, H, radius, strength, halo_h, base, out);
+}
