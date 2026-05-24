@@ -30,3 +30,6 @@ _research_tmp/
 .DS_Store
 Thumbs.db
 *.swp
+
+# Design-reference screenshots (not tracked)
+bug_imgs/

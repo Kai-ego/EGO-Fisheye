@@ -1,0 +1,439 @@
+#include <stdio.h>
+#include <cmath>
+#include <memory>
+
+#include "ofxsImageEffect.h"
+#include "ofxsInteract.h"
+#include "ofxsMultiThread.h"
+#include "ofxsProcessing.h"
+#include "ofxsLog.h"
+#include "kernels/shared_math.h"
+
+#include <CL/cl.h>
+#include <cuda_runtime.h>
+
+#define kPluginName        "Generative Fisheye"
+#define kPluginGrouping    "DomeLens"
+#define kPluginDescription "Reproject wide footage into a 180-degree circular fisheye, synthesising the peripheral ring (radial mirror + falloff)."
+#define kPluginIdentifier  "com.vibecoding.domelens.genfisheye"
+#define kPluginVersionMajor 2
+#define kPluginVersionMinor 0
+
+#define kParamSourceLens      "sourceLens"
+#define kParamCustomSourceFOV "customSourceFov"
+#define kParamCircleScale     "circleScale"
+#define kParamCenterX         "centerX"
+#define kParamCenterY         "centerY"
+#define kParamCircleEdgeSoft  "circleEdgeSoftness"
+#define kParamRingStyle       "ringStyle"
+#define kParamRingFalloff     "ringFalloff"
+#define kParamSamplingMode    "samplingMode"
+#define kParamSuperSample     "superSample"
+
+// Preset diagonal FOV (degrees): 0 = iPhone Ultra Wide, 1 = iPhone Main, 2 = Custom.
+static float presetFovDeg(int lensIdx, float customFov) {
+    if (lensIdx == 0) return 120.0f;
+    if (lensIdx == 1) return 84.0f;
+    return customFov;
+}
+
+extern "C" void RunGenFisheyeKernel(
+    void* p_Stream, int W, int H,
+    float sourceFovDeg, float circleScale, float centerX, float centerY,
+    float circleEdgeSoftness, int ringStyle, float ringFalloff,
+    int samplingMode, int superSample, float par,
+    const float* input, float* output);
+
+extern "C" void RunGenFisheyeKernel_CL(
+    void* p_CmdQ, int W, int H,
+    float sourceFovDeg, float circleScale, float centerX, float centerY,
+    float circleEdgeSoftness, int ringStyle, float ringFalloff,
+    int samplingMode, int superSample, float par,
+    const float* input, float* output);
+
+////////////////////////////////////////////////////////////////////////////////
+// Processor
+////////////////////////////////////////////////////////////////////////////////
+
+class GenFisheyeProcessor : public OFX::ImageProcessor {
+public:
+    explicit GenFisheyeProcessor(OFX::ImageEffect& p_Instance)
+        : OFX::ImageProcessor(p_Instance), _srcImg(nullptr),
+          _fov(120.f), _cscale(0.86f), _cx(0.f), _cy(0.f), _cedge(0.005f),
+          _falloff(0.5f), _par(1.f), _ringStyle(0), _samplingMode(2), _superSample(1) {}
+
+    virtual void processImagesCUDA() override;
+    virtual void processImagesOpenCL() override;
+    virtual void multiThreadProcessImages(OfxRectI p_ProcWindow) override;
+
+    void setSrcImg(OFX::Image* p_SrcImg) { _srcImg = p_SrcImg; }
+    void setParams(float fov, float cscale, float cx, float cy, float cedge,
+                   int ringStyle, float falloff, int samplingMode, int superSample, float par) {
+        _fov = fov; _cscale = cscale; _cx = cx; _cy = cy; _cedge = cedge;
+        _ringStyle = ringStyle; _falloff = falloff;
+        _samplingMode = samplingMode; _superSample = superSample; _par = par;
+    }
+
+private:
+    OFX::Image* _srcImg;
+    float _fov, _cscale, _cx, _cy, _cedge, _falloff, _par;
+    int   _ringStyle, _samplingMode, _superSample;
+};
+
+void GenFisheyeProcessor::processImagesCUDA() {
+    OfxRectI bounds = _srcImg->getBounds();
+    const int W = bounds.x2 - bounds.x1;
+    const int H = bounds.y2 - bounds.y1;
+    const float* in  = static_cast<const float*>(_srcImg->getPixelData());
+    float*       out = static_cast<float*>(_dstImg->getPixelData());
+    RunGenFisheyeKernel(_pCudaStream, W, H, _fov, _cscale, _cx, _cy, _cedge,
+                        _ringStyle, _falloff, _samplingMode, _superSample, _par, in, out);
+}
+
+void GenFisheyeProcessor::processImagesOpenCL() {
+    OfxRectI bounds = _srcImg->getBounds();
+    const int W = bounds.x2 - bounds.x1;
+    const int H = bounds.y2 - bounds.y1;
+    const float* in  = static_cast<const float*>(_srcImg->getPixelData());
+    float*       out = static_cast<float*>(_dstImg->getPixelData());
+    RunGenFisheyeKernel_CL(_pOpenCLCmdQ, W, H, _fov, _cscale, _cx, _cy, _cedge,
+                           _ringStyle, _falloff, _samplingMode, _superSample, _par, in, out);
+}
+
+void GenFisheyeProcessor::multiThreadProcessImages(OfxRectI win) {
+    OfxRectI bounds = _srcImg->getBounds();
+    const int W = bounds.x2 - bounds.x1;
+    const int H = bounds.y2 - bounds.y1;
+    const float* src = static_cast<const float*>(_srcImg->getPixelData());
+
+    const float PI = 3.14159265358979323846f;
+    const float adisp  = ((float)W * _par) / (float)H;
+    const float thetaS = _fov * 0.5f * (PI / 180.0f);
+    const float K      = tanf(thetaS);
+    const float halfW  = source_halfW(adisp);
+    const float halfH  = source_halfH(adisp);
+    const float Rc     = fmaxf(_cscale * adisp * 0.5f, 1e-4f);
+
+    const int jitterN = (_superSample == 0) ? 1 : (_superSample == 1 ? 2 : 4);
+    const float jStep = 1.0f / (float)jitterN;
+    const float jHalf = jStep * 0.5f;
+
+    for (int y = win.y1; y < win.y2; ++y) {
+        if (_effect.abort()) break;
+        float* dst = static_cast<float*>(_dstImg->getPixelAddress(win.x1, y));
+        for (int x = win.x1; x < win.x2; ++x) {
+            float R = 0, G = 0, B = 0, A = 0; int samples = 0;
+            for (int jy = 0; jy < jitterN; ++jy) {
+                float py = ((float)y + jHalf + (float)jy * jStep) / (float)H;
+                for (int jx = 0; jx < jitterN; ++jx) {
+                    float px = ((float)x + jHalf + (float)jx * jStep) / (float)W;
+                    float hx = (px - (0.5f + _cx)) * adisp;
+                    float hy = (py - (0.5f + _cy));
+                    float rho = sqrtf(hx*hx + hy*hy) / Rc;
+                    float aC = soft_alpha(rho, _cedge);
+                    ++samples;
+                    if (aC <= 0.0f) continue;
+
+                    float phi = atan2f(hy, hx);
+                    float cosp = cosf(phi), sinp = sinf(phi);
+                    float theta = equisolid_inverse(rho);
+                    float r_src = genfish_r_src(theta, K);
+                    float u = r_src * cosp, v = r_src * sinp;
+
+                    float rr, gg, bb, br = 1.0f;
+                    bool inside = (fabsf(u) <= halfW && fabsf(v) <= halfH && theta < (PI*0.5f - 1e-3f));
+                    if (inside) {
+                        float sx = (u/halfW * 0.5f + 0.5f) * (float)W;
+                        float sy = (v/halfH * 0.5f + 0.5f) * (float)H;
+                        rr = sample_channel(src, W, H, sx, sy, 0, _samplingMode);
+                        gg = sample_channel(src, W, H, sx, sy, 1, _samplingMode);
+                        bb = sample_channel(src, W, H, sx, sy, 2, _samplingMode);
+                    } else if (_ringStyle == 1) {
+                        rr = gg = bb = 0.0f;
+                    } else {
+                        float r_bnd = ring_boundary(cosp, sinp, halfW, halfH);
+                        float r_mir = 2.0f * r_bnd - r_src;
+                        if (r_mir < 0.0f) r_mir = 0.0f;
+                        if (r_mir > r_bnd) r_mir = r_bnd;
+                        float theta_bnd = atanf(r_bnd * K);
+                        float rho_bnd = equisolid_forward(theta_bnd);
+                        float p = (rho - rho_bnd) / fmaxf(1.0f - rho_bnd, 1e-4f);
+                        if (p < 0.0f) p = 0.0f;
+                        if (p > 1.0f) p = 1.0f;
+                        float spreadPx = _falloff * p * 8.0f;
+                        float um = r_mir * cosp, vm = r_mir * sinp;
+                        float sxm = (um/halfW * 0.5f + 0.5f) * (float)W;
+                        float sym = (vm/halfH * 0.5f + 0.5f) * (float)H;
+                        float rs = 0, gs = 0, bs = 0; int n = 0;
+                        for (int k = -2; k <= 2; ++k) {
+                            float ox = (float)k * spreadPx * cosp;
+                            float oy = (float)k * spreadPx * sinp;
+                            rs += sample_channel(src, W, H, sxm + ox, sym + oy, 0, _samplingMode);
+                            gs += sample_channel(src, W, H, sxm + ox, sym + oy, 1, _samplingMode);
+                            bs += sample_channel(src, W, H, sxm + ox, sym + oy, 2, _samplingMode);
+                            ++n;
+                        }
+                        float invn = 1.0f / (float)n;
+                        rr = rs * invn; gg = gs * invn; bb = bs * invn;
+                        br = 1.0f - _falloff * p;
+                    }
+                    R += rr * br; G += gg * br; B += bb * br; A += aC;
+                }
+            }
+            float inv = (samples > 0) ? 1.0f / (float)samples : 0.0f;
+            R *= inv; G *= inv; B *= inv; A *= inv;
+            dst[0] = R * A; dst[1] = G * A; dst[2] = B * A; dst[3] = A;
+            dst += 4;
+        }
+    }
+}
+
+////////////////////////////////////////////////////////////////////////////////
+// Plugin instance
+////////////////////////////////////////////////////////////////////////////////
+
+class GenFisheyePlugin : public OFX::ImageEffect {
+public:
+    explicit GenFisheyePlugin(OfxImageEffectHandle p_Handle);
+    virtual void render(const OFX::RenderArguments& p_Args) override;
+private:
+    void setupAndProcess(GenFisheyeProcessor& p_Proc, const OFX::RenderArguments& p_Args);
+    OFX::Clip* _dstClip;
+    OFX::Clip* _srcClip;
+    OFX::ChoiceParam* _sourceLens;
+    OFX::DoubleParam* _customFov;
+    OFX::DoubleParam* _circleScale;
+    OFX::DoubleParam* _centerX;
+    OFX::DoubleParam* _centerY;
+    OFX::DoubleParam* _circleEdgeSoft;
+    OFX::ChoiceParam* _ringStyle;
+    OFX::DoubleParam* _ringFalloff;
+    OFX::ChoiceParam* _samplingMode;
+    OFX::ChoiceParam* _superSample;
+};
+
+GenFisheyePlugin::GenFisheyePlugin(OfxImageEffectHandle p_Handle)
+    : OFX::ImageEffect(p_Handle)
+{
+    _dstClip = fetchClip(kOfxImageEffectOutputClipName);
+    _srcClip = fetchClip(kOfxImageEffectSimpleSourceClipName);
+    _sourceLens     = fetchChoiceParam(kParamSourceLens);
+    _customFov      = fetchDoubleParam(kParamCustomSourceFOV);
+    _circleScale    = fetchDoubleParam(kParamCircleScale);
+    _centerX        = fetchDoubleParam(kParamCenterX);
+    _centerY        = fetchDoubleParam(kParamCenterY);
+    _circleEdgeSoft = fetchDoubleParam(kParamCircleEdgeSoft);
+    _ringStyle      = fetchChoiceParam(kParamRingStyle);
+    _ringFalloff    = fetchDoubleParam(kParamRingFalloff);
+    _samplingMode   = fetchChoiceParam(kParamSamplingMode);
+    _superSample    = fetchChoiceParam(kParamSuperSample);
+}
+
+void GenFisheyePlugin::render(const OFX::RenderArguments& p_Args) {
+    if (_dstClip->getPixelDepth() != OFX::eBitDepthFloat ||
+        _dstClip->getPixelComponents() != OFX::ePixelComponentRGBA) {
+        OFX::throwSuiteStatusException(kOfxStatErrUnsupported);
+    }
+    GenFisheyeProcessor proc(*this);
+    setupAndProcess(proc, p_Args);
+}
+
+void GenFisheyePlugin::setupAndProcess(GenFisheyeProcessor& p_Proc, const OFX::RenderArguments& p_Args) {
+    std::unique_ptr<OFX::Image> dst(_dstClip->fetchImage(p_Args.time));
+    std::unique_ptr<OFX::Image> src(_srcClip->fetchImage(p_Args.time));
+
+    int lensIdx = 0, ringStyle = 0, samplingMode = 0, superSample = 0;
+    double customFov, cscale, cx, cy, cedge, falloff;
+    _sourceLens->getValueAtTime(p_Args.time, lensIdx);
+    _customFov->getValueAtTime(p_Args.time, customFov);
+    _circleScale->getValueAtTime(p_Args.time, cscale);
+    _centerX->getValueAtTime(p_Args.time, cx);
+    _centerY->getValueAtTime(p_Args.time, cy);
+    _circleEdgeSoft->getValueAtTime(p_Args.time, cedge);
+    _ringStyle->getValueAtTime(p_Args.time, ringStyle);
+    _ringFalloff->getValueAtTime(p_Args.time, falloff);
+    _samplingMode->getValueAtTime(p_Args.time, samplingMode);
+    _superSample->getValueAtTime(p_Args.time, superSample);
+
+    float fov = presetFovDeg(lensIdx, (float)customFov);
+    float par = (float)_srcClip->getPixelAspectRatio();
+    if (par <= 0.0f) par = 1.0f;
+
+    p_Proc.setParams(fov, (float)cscale, (float)cx, (float)cy, (float)cedge,
+                     ringStyle, (float)falloff, samplingMode, superSample, par);
+    p_Proc.setDstImg(dst.get());
+    p_Proc.setSrcImg(src.get());
+    p_Proc.setRenderWindow(p_Args.renderWindow);
+    p_Proc.setGPURenderArgs(p_Args);
+    p_Proc.process();
+}
+
+////////////////////////////////////////////////////////////////////////////////
+// Factory
+////////////////////////////////////////////////////////////////////////////////
+
+using namespace OFX;
+
+class GenFisheyeFactory : public OFX::PluginFactoryHelper<GenFisheyeFactory> {
+public:
+    GenFisheyeFactory()
+        : OFX::PluginFactoryHelper<GenFisheyeFactory>(kPluginIdentifier, kPluginVersionMajor, kPluginVersionMinor) {}
+    virtual void load() {}
+    virtual void unload() {}
+    virtual void describe(OFX::ImageEffectDescriptor& p_Desc);
+    virtual void describeInContext(OFX::ImageEffectDescriptor& p_Desc, OFX::ContextEnum p_Context);
+    virtual OFX::ImageEffect* createInstance(OfxImageEffectHandle p_Handle, OFX::ContextEnum p_Context);
+};
+
+void GenFisheyeFactory::describe(OFX::ImageEffectDescriptor& p_Desc) {
+    p_Desc.setLabels(kPluginName, kPluginName, kPluginName);
+    p_Desc.setPluginGrouping(kPluginGrouping);
+    p_Desc.setPluginDescription(kPluginDescription);
+    p_Desc.addSupportedContext(OFX::eContextFilter);
+    p_Desc.addSupportedContext(OFX::eContextGeneral);
+    p_Desc.addSupportedBitDepth(OFX::eBitDepthFloat);
+    p_Desc.setSingleInstance(false);
+    p_Desc.setHostFrameThreading(false);
+    p_Desc.setSupportsMultiResolution(false);
+    p_Desc.setSupportsTiles(false);
+    p_Desc.setTemporalClipAccess(false);
+    p_Desc.setRenderTwiceAlways(false);
+    p_Desc.setSupportsMultipleClipPARs(false);
+    p_Desc.setSupportsMultipleClipDepths(false);
+    p_Desc.setRenderThreadSafety(OFX::eRenderFullySafe);
+    p_Desc.setSupportsOpenCLRender(true);
+#ifndef __APPLE__
+    p_Desc.setSupportsCudaRender(true);
+    p_Desc.setSupportsCudaStream(true);
+#endif
+    p_Desc.setNoSpatialAwareness(false);
+}
+
+void GenFisheyeFactory::describeInContext(OFX::ImageEffectDescriptor& p_Desc, OFX::ContextEnum /*p_Context*/) {
+    OFX::ClipDescriptor* srcClip = p_Desc.defineClip(kOfxImageEffectSimpleSourceClipName);
+    srcClip->addSupportedComponent(OFX::ePixelComponentRGBA);
+    srcClip->setTemporalClipAccess(false);
+    srcClip->setSupportsTiles(false);
+    srcClip->setIsMask(false);
+
+    OFX::ClipDescriptor* dstClip = p_Desc.defineClip(kOfxImageEffectOutputClipName);
+    dstClip->addSupportedComponent(OFX::ePixelComponentRGBA);
+    dstClip->setSupportsTiles(false);
+
+    // ---- Page: Lens ----
+    OFX::PageParamDescriptor* lensPage = p_Desc.definePageParam("Lens");
+    {
+        OFX::ChoiceParamDescriptor* c = p_Desc.defineChoiceParam(kParamSourceLens);
+        c->setLabels("Source Lens", "Source Lens", "Source Lens");
+        c->setHint("Diagonal field of view of the source footage. Used to reproject correctly.");
+        c->appendOption("iPhone Ultra Wide (120 deg)"); // 0
+        c->appendOption("iPhone Main (84 deg)");        // 1
+        c->appendOption("Custom");                      // 2
+        c->setDefault(0);
+        lensPage->addChild(*c);
+    }
+    {
+        OFX::DoubleParamDescriptor* p = p_Desc.defineDoubleParam(kParamCustomSourceFOV);
+        p->setLabels("Custom Source FOV", "Custom Source FOV", "Custom Source FOV");
+        p->setHint("Diagonal FOV in degrees. Used only when Source Lens = Custom.");
+        p->setDefault(120.0);
+        p->setRange(60.0, 180.0);
+        p->setDisplayRange(60.0, 180.0);
+        p->setIncrement(1.0);
+        lensPage->addChild(*p);
+    }
+    {
+        OFX::DoubleParamDescriptor* p = p_Desc.defineDoubleParam(kParamCircleScale);
+        p->setLabels("Circle Scale", "Circle Scale", "Circle Scale");
+        p->setHint("On-screen size of the fisheye circle (diameter as fraction of frame width). Screen size only; does not change the projection.");
+        p->setDefault(0.86);
+        p->setRange(0.3, 1.5);
+        p->setDisplayRange(0.3, 1.5);
+        p->setIncrement(0.01);
+        lensPage->addChild(*p);
+    }
+    {
+        OFX::DoubleParamDescriptor* p = p_Desc.defineDoubleParam(kParamCenterX);
+        p->setLabels("Center X", "Center X", "Center X");
+        p->setHint("Horizontal offset of the circle centre (fraction of frame width).");
+        p->setDefault(0.0);
+        p->setRange(-1.0, 1.0);
+        p->setDisplayRange(-1.0, 1.0);
+        p->setIncrement(0.001);
+        lensPage->addChild(*p);
+    }
+    {
+        OFX::DoubleParamDescriptor* p = p_Desc.defineDoubleParam(kParamCenterY);
+        p->setLabels("Center Y", "Center Y", "Center Y");
+        p->setHint("Vertical offset of the circle centre (fraction of frame height).");
+        p->setDefault(0.0);
+        p->setRange(-1.0, 1.0);
+        p->setDisplayRange(-1.0, 1.0);
+        p->setIncrement(0.001);
+        lensPage->addChild(*p);
+    }
+    {
+        OFX::DoubleParamDescriptor* p = p_Desc.defineDoubleParam(kParamCircleEdgeSoft);
+        p->setLabels("Circle Edge Softness", "Circle Edge Softness", "Circle Edge Softness");
+        p->setHint("Anti-aliasing width of the circle edge against the black surround.");
+        p->setDefault(0.005);
+        p->setRange(0.0, 0.05);
+        p->setDisplayRange(0.0, 0.05);
+        p->setIncrement(0.001);
+        lensPage->addChild(*p);
+    }
+
+    // ---- Page: Ring ----
+    OFX::PageParamDescriptor* ringPage = p_Desc.definePageParam("Ring");
+    {
+        OFX::ChoiceParamDescriptor* c = p_Desc.defineChoiceParam(kParamRingStyle);
+        c->setLabels("Ring Style", "Ring Style", "Ring Style");
+        c->setHint("How the synthesised peripheral ring is filled.");
+        c->appendOption("Mirror"); // 0
+        c->appendOption("Black");  // 1
+        c->setDefault(0);
+        ringPage->addChild(*c);
+    }
+    {
+        OFX::DoubleParamDescriptor* p = p_Desc.defineDoubleParam(kParamRingFalloff);
+        p->setLabels("Ring Falloff", "Ring Falloff", "Ring Falloff");
+        p->setHint("Darken + soften of the synthetic ring toward the circle rim. 0 = mirror to rim, 1 = quick fade to black.");
+        p->setDefault(0.5);
+        p->setRange(0.0, 1.0);
+        p->setDisplayRange(0.0, 1.0);
+        p->setIncrement(0.01);
+        ringPage->addChild(*p);
+    }
+
+    // ---- Page: Quality ----
+    OFX::PageParamDescriptor* qualityPage = p_Desc.definePageParam("Quality");
+    {
+        OFX::ChoiceParamDescriptor* c = p_Desc.defineChoiceParam(kParamSamplingMode);
+        c->setLabels("Sampling Mode", "Sampling Mode", "Sampling Mode");
+        c->setHint("Pixel resampling kernel. Lanczos4 is sharpest, bilinear is fastest.");
+        c->appendOption("Bilinear"); // 0
+        c->appendOption("Bicubic");  // 1
+        c->appendOption("Lanczos4"); // 2
+        c->setDefault(2);
+        qualityPage->addChild(*c);
+    }
+    {
+        OFX::ChoiceParamDescriptor* c = p_Desc.defineChoiceParam(kParamSuperSample);
+        c->setLabels("Supersampling", "Supersampling", "Supersampling");
+        c->setHint("Anti-aliasing via stochastic super-sampling.");
+        c->appendOption("Off"); // 0
+        c->appendOption("2x");  // 1
+        c->appendOption("4x");  // 2
+        c->setDefault(1);       // 2x
+        qualityPage->addChild(*c);
+    }
+}
+
+OFX::ImageEffect* GenFisheyeFactory::createInstance(OfxImageEffectHandle p_Handle, OFX::ContextEnum /*p_Context*/) {
+    return new GenFisheyePlugin(p_Handle);
+}
+
+void OFX::Plugin::getPluginIDs(OFX::PluginFactoryArray& p_FactoryArray) {
+    static GenFisheyeFactory genFisheyeFactory;
+    p_FactoryArray.push_back(&genFisheyeFactory);
+}

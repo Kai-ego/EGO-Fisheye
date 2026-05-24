@@ -130,13 +130,8 @@ copy /Y "$(TargetPath)" /B "$(OutDir)DomeLens.ofx.bundle\Contents\Win64\DomeLens
     <ClCompile Include="..\vendor\openfx-sdk\Support\Library\ofxsParams.cpp" />
     <ClCompile Include="..\vendor\openfx-sdk\Support\Library\ofxsProperty.cpp" />
     <ClCompile Include="..\vendor\openfx-sdk\Support\Library\ofxsPropertyValidation.cpp" />
-    <ClCompile Include="..\src\DomeLensCommon.cpp" />
-    <ClCompile Include="..\src\DomeLensFisheyePlugin.cpp" />
-    <ClCompile Include="..\src\DomeLensSpherePlugin.cpp" />
+    <ClCompile Include="..\src\GenerativeFisheyePlugin.cpp" />
     <ClCompile Include="..\src\kernels\OpenCLKernel.cpp" />
-  </ItemGroup>
-  <ItemGroup>
-    <ClInclude Include="..\src\DomeLensCommon.h" />
   </ItemGroup>
   <ItemGroup>
     <CudaCompile Include="..\src\kernels\CudaKernel.cu" />

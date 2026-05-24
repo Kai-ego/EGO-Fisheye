@@ -9,53 +9,6 @@
   #define DLF_DEV_HOST static inline
 #endif
 
-DLF_DEV_HOST float compute_radial(float u, float v, float s1, float s2, float viewRadius) {
-    float dx = (u - 0.5f) * 2.0f * s1;
-    float dy = (v - 0.5f) * 2.0f * s2;
-    float r = sqrtf(dx*dx + dy*dy);
-    return r / fmaxf(viewRadius, 0.001f);
-}
-
-DLF_DEV_HOST float compute_theta(float u, float v) {
-    return atan2f(v - 0.5f, u - 0.5f);
-}
-
-DLF_DEV_HOST float fisheye_project(float radial, float fov, float peephole) {
-    if (radial <= 0.0f) return 0.0f;
-    float p = fmaxf(peephole, 0.0f);
-    float exponent = 1.0f + (fov*fov/8100.0f - 1.0f) * powf(radial, p * 8.0f);
-    return powf(radial, exponent);
-}
-
-// Convenience overload: no peephole (v1.1+ removed Center Compensation).
-DLF_DEV_HOST float fisheye_project(float radial, float fov) {
-    return fisheye_project(radial, fov, 0.0f);
-}
-
-// Glass-ball projection (Fusion v1.13 macro's Taylor 5th-order polynomial).
-// strength=0 -> identity. strength=1.0 -> classic glass ball (mild bulge,
-// strong only near sphere edge). Capped at 1.0 (sphere edge in unit-sphere
-// coords) so caller can sample from up to ~frame edge without OOB.
-// vrad is intentionally NOT used here — vrad only controls screen sphere size
-// in compute_radial. The sample formula uses a fixed 0.99 inset, decoupled
-// from vrad. This matches Fusion's design.
-DLF_DEV_HOST float sphere_project(float radial, float strength) {
-    if (radial <= 0.0f) return 0.0f;
-    if (radial >= 1.0f) return radial;
-    float r3 = radial * radial * radial;
-    float r5 = r3 * radial * radial;
-    float proj = radial + strength * (0.5708f * radial - 0.6460f * r3 + 0.0797f * r5);
-    return fminf(proj, 1.0f);
-}
-
-DLF_DEV_HOST float compute_band_gate(float radial, float edgeWidth) {
-    float w = fmaxf(edgeWidth, 0.001f);
-    float t = (radial + w - 1.0f) / w;
-    if (t < 0.0f) return 0.0f;
-    if (t > 1.0f) return 1.0f;
-    return t;
-}
-
 DLF_DEV_HOST float soft_alpha(float radial, float softness) {
     float s = fmaxf(softness, 0.001f);
     float a = (1.0f - radial) / s;
@@ -159,27 +112,6 @@ DLF_DEV_HOST float sample_channel(const float* img, int W, int H,
     if (mode == 0) return sample_bilinear(img, W, H, fx, fy, c);
     if (mode == 1) return sample_bicubic (img, W, H, fx, fy, c);
     return sample_lanczos4(img, W, H, fx, fy, c);
-}
-
-// Gaussian kernel weight at distance x with std deviation sigma.
-// Note: not normalised; caller divides by accumulated weight.
-DLF_DEV_HOST float gaussian_weight(float x, float sigma) {
-    float s = fmaxf(sigma, 1e-6f);
-    float t = x / s;
-    return expf(-0.5f * t * t);
-}
-
-// Soft-knee bloom threshold (Unity HDRP style).
-// Returns 0 below `threshold - knee*threshold`, ramps quadratically through
-// the knee zone, and returns (luma - threshold) above it.
-DLF_DEV_HOST float bloom_threshold_softknee(float luma, float threshold, float knee) {
-    float kneeWidth = threshold * knee;
-    float lower = threshold - kneeWidth;
-    float upper = threshold + kneeWidth;
-    if (luma <= lower) return 0.0f;
-    if (luma >= upper) return luma - threshold;
-    float t = (luma - lower) / (2.0f * kneeWidth);
-    return t * t * kneeWidth;
 }
 
 // ============================================================================
