@@ -3,7 +3,7 @@
 
 __global__ void GenFisheyeKernel(
     int W, int H,
-    float sourceFovDeg, float outputFovDeg, float circleScale, float centerX, float centerY,
+    float sourceFovDeg, float outputFovDeg, float circleScale,
     float circleEdgeSoftness, int ringStyle, float ringFalloff,
     int samplingMode, int superSample, float par,
     const float* input, float* output)
@@ -33,8 +33,8 @@ __global__ void GenFisheyeKernel(
         for (int jx = 0; jx < jitterN; ++jx) {
             float px = ((float)x + jHalf + (float)jx * jStep) / (float)W;
 
-            float hx = (px - (0.5f + centerX)) * adisp;
-            float hy = (py - (0.5f + centerY));
+            float hx = (px - 0.5f) * adisp;
+            float hy = (py - 0.5f);
             float rho = sqrtf(hx*hx + hy*hy) / Rc;
             float aC = soft_alpha(rho, circleEdgeSoftness);  // 1 inside, 0 outside
             ++samples;
@@ -105,7 +105,7 @@ __global__ void GenFisheyeKernel(
 
 extern "C" void RunGenFisheyeKernel(
     void* p_Stream, int W, int H,
-    float sourceFovDeg, float outputFovDeg, float circleScale, float centerX, float centerY,
+    float sourceFovDeg, float outputFovDeg, float circleScale,
     float circleEdgeSoftness, int ringStyle, float ringFalloff,
     int samplingMode, int superSample, float par,
     const float* input, float* output)
@@ -115,7 +115,7 @@ extern "C" void RunGenFisheyeKernel(
                 (H + threads.y - 1) / threads.y, 1);
     cudaStream_t stream = static_cast<cudaStream_t>(p_Stream);
     GenFisheyeKernel<<<blocks, threads, 0, stream>>>(
-        W, H, sourceFovDeg, outputFovDeg, circleScale, centerX, centerY,
+        W, H, sourceFovDeg, outputFovDeg, circleScale,
         circleEdgeSoftness, ringStyle, ringFalloff,
         samplingMode, superSample, par, input, output);
 }

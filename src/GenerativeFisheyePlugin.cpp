@@ -23,8 +23,7 @@
 #define kParamCustomSourceFOV "customSourceFov"
 #define kParamOutputFOV       "outputFov"
 #define kParamCircleScale     "circleScale"
-#define kParamCenterX         "centerX"
-#define kParamCenterY         "centerY"
+#define kParamFovLink         "fovLink"
 #define kParamCircleEdgeSoft  "circleEdgeSoftness"
 #define kParamRingStyle       "ringStyle"
 #define kParamRingFalloff     "ringFalloff"
@@ -40,14 +39,14 @@ static float presetFovDeg(int lensIdx, float customFov) {
 
 extern "C" void RunGenFisheyeKernel(
     void* p_Stream, int W, int H,
-    float sourceFovDeg, float outputFovDeg, float circleScale, float centerX, float centerY,
+    float sourceFovDeg, float outputFovDeg, float circleScale,
     float circleEdgeSoftness, int ringStyle, float ringFalloff,
     int samplingMode, int superSample, float par,
     const float* input, float* output);
 
 extern "C" void RunGenFisheyeKernel_CL(
     void* p_CmdQ, int W, int H,
-    float sourceFovDeg, float outputFovDeg, float circleScale, float centerX, float centerY,
+    float sourceFovDeg, float outputFovDeg, float circleScale,
     float circleEdgeSoftness, int ringStyle, float ringFalloff,
     int samplingMode, int superSample, float par,
     const float* input, float* output);
@@ -60,7 +59,7 @@ class GenFisheyeProcessor : public OFX::ImageProcessor {
 public:
     explicit GenFisheyeProcessor(OFX::ImageEffect& p_Instance)
         : OFX::ImageProcessor(p_Instance), _srcImg(nullptr),
-          _fov(120.f), _ofov(150.f), _cscale(0.86f), _cx(0.f), _cy(0.f), _cedge(0.005f),
+          _fov(120.f), _ofov(150.f), _cscale(0.86f), _cedge(0.005f),
           _falloff(0.5f), _par(1.f), _ringStyle(0), _samplingMode(2), _superSample(1) {}
 
     virtual void processImagesCUDA() override;
@@ -68,16 +67,16 @@ public:
     virtual void multiThreadProcessImages(OfxRectI p_ProcWindow) override;
 
     void setSrcImg(OFX::Image* p_SrcImg) { _srcImg = p_SrcImg; }
-    void setParams(float fov, float ofov, float cscale, float cx, float cy, float cedge,
+    void setParams(float fov, float ofov, float cscale, float cedge,
                    int ringStyle, float falloff, int samplingMode, int superSample, float par) {
-        _fov = fov; _ofov = ofov; _cscale = cscale; _cx = cx; _cy = cy; _cedge = cedge;
+        _fov = fov; _ofov = ofov; _cscale = cscale; _cedge = cedge;
         _ringStyle = ringStyle; _falloff = falloff;
         _samplingMode = samplingMode; _superSample = superSample; _par = par;
     }
 
 private:
     OFX::Image* _srcImg;
-    float _fov, _ofov, _cscale, _cx, _cy, _cedge, _falloff, _par;
+    float _fov, _ofov, _cscale, _cedge, _falloff, _par;
     int   _ringStyle, _samplingMode, _superSample;
 };
 
@@ -87,7 +86,7 @@ void GenFisheyeProcessor::processImagesCUDA() {
     const int H = bounds.y2 - bounds.y1;
     const float* in  = static_cast<const float*>(_srcImg->getPixelData());
     float*       out = static_cast<float*>(_dstImg->getPixelData());
-    RunGenFisheyeKernel(_pCudaStream, W, H, _fov, _ofov, _cscale, _cx, _cy, _cedge,
+    RunGenFisheyeKernel(_pCudaStream, W, H, _fov, _ofov, _cscale, _cedge,
                         _ringStyle, _falloff, _samplingMode, _superSample, _par, in, out);
 }
 
@@ -97,7 +96,7 @@ void GenFisheyeProcessor::processImagesOpenCL() {
     const int H = bounds.y2 - bounds.y1;
     const float* in  = static_cast<const float*>(_srcImg->getPixelData());
     float*       out = static_cast<float*>(_dstImg->getPixelData());
-    RunGenFisheyeKernel_CL(_pOpenCLCmdQ, W, H, _fov, _ofov, _cscale, _cx, _cy, _cedge,
+    RunGenFisheyeKernel_CL(_pOpenCLCmdQ, W, H, _fov, _ofov, _cscale, _cedge,
                            _ringStyle, _falloff, _samplingMode, _superSample, _par, in, out);
 }
 
@@ -129,8 +128,8 @@ void GenFisheyeProcessor::multiThreadProcessImages(OfxRectI win) {
                 float py = ((float)y + jHalf + (float)jy * jStep) / (float)H;
                 for (int jx = 0; jx < jitterN; ++jx) {
                     float px = ((float)x + jHalf + (float)jx * jStep) / (float)W;
-                    float hx = (px - (0.5f + _cx)) * adisp;
-                    float hy = (py - (0.5f + _cy));
+                    float hx = (px - 0.5f) * adisp;
+                    float hy = (py - 0.5f);
                     float rho = sqrtf(hx*hx + hy*hy) / Rc;
                     float aC = soft_alpha(rho, _cedge);
                     ++samples;
@@ -203,16 +202,16 @@ class GenFisheyePlugin : public OFX::ImageEffect {
 public:
     explicit GenFisheyePlugin(OfxImageEffectHandle p_Handle);
     virtual void render(const OFX::RenderArguments& p_Args) override;
+    virtual void changedParam(const OFX::InstanceChangedArgs& p_Args, const std::string& p_ParamName) override;
 private:
     void setupAndProcess(GenFisheyeProcessor& p_Proc, const OFX::RenderArguments& p_Args);
     OFX::Clip* _dstClip;
     OFX::Clip* _srcClip;
     OFX::ChoiceParam* _sourceLens;
     OFX::DoubleParam* _customFov;
+    OFX::BooleanParam* _fovLink;
     OFX::DoubleParam* _outputFov;
     OFX::DoubleParam* _circleScale;
-    OFX::DoubleParam* _centerX;
-    OFX::DoubleParam* _centerY;
     OFX::DoubleParam* _circleEdgeSoft;
     OFX::ChoiceParam* _ringStyle;
     OFX::DoubleParam* _ringFalloff;
@@ -227,15 +226,26 @@ GenFisheyePlugin::GenFisheyePlugin(OfxImageEffectHandle p_Handle)
     _srcClip = fetchClip(kOfxImageEffectSimpleSourceClipName);
     _sourceLens     = fetchChoiceParam(kParamSourceLens);
     _customFov      = fetchDoubleParam(kParamCustomSourceFOV);
+    _fovLink        = fetchBooleanParam(kParamFovLink);
     _outputFov      = fetchDoubleParam(kParamOutputFOV);
     _circleScale    = fetchDoubleParam(kParamCircleScale);
-    _centerX        = fetchDoubleParam(kParamCenterX);
-    _centerY        = fetchDoubleParam(kParamCenterY);
     _circleEdgeSoft = fetchDoubleParam(kParamCircleEdgeSoft);
     _ringStyle      = fetchChoiceParam(kParamRingStyle);
     _ringFalloff    = fetchDoubleParam(kParamRingFalloff);
     _samplingMode   = fetchChoiceParam(kParamSamplingMode);
     _superSample    = fetchChoiceParam(kParamSuperSample);
+
+    bool linked0 = true;
+    _fovLink->getValue(linked0);
+    _outputFov->setEnabled(!linked0);
+}
+
+void GenFisheyePlugin::changedParam(const OFX::InstanceChangedArgs& p_Args, const std::string& p_ParamName) {
+    if (p_ParamName == kParamFovLink) {
+        bool linked = true;
+        _fovLink->getValueAtTime(p_Args.time, linked);
+        _outputFov->setEnabled(!linked);
+    }
 }
 
 void GenFisheyePlugin::render(const OFX::RenderArguments& p_Args) {
@@ -252,24 +262,26 @@ void GenFisheyePlugin::setupAndProcess(GenFisheyeProcessor& p_Proc, const OFX::R
     std::unique_ptr<OFX::Image> src(_srcClip->fetchImage(p_Args.time));
 
     int lensIdx = 0, ringStyle = 0, samplingMode = 0, superSample = 0;
-    double customFov, ofov, cscale, cx, cy, cedge, falloff;
+    double customFov, outputFovSlider, cscale, cedge, falloff;
     _sourceLens->getValueAtTime(p_Args.time, lensIdx);
     _customFov->getValueAtTime(p_Args.time, customFov);
-    _outputFov->getValueAtTime(p_Args.time, ofov);
+    _outputFov->getValueAtTime(p_Args.time, outputFovSlider);
     _circleScale->getValueAtTime(p_Args.time, cscale);
-    _centerX->getValueAtTime(p_Args.time, cx);
-    _centerY->getValueAtTime(p_Args.time, cy);
     _circleEdgeSoft->getValueAtTime(p_Args.time, cedge);
     _ringStyle->getValueAtTime(p_Args.time, ringStyle);
     _ringFalloff->getValueAtTime(p_Args.time, falloff);
     _samplingMode->getValueAtTime(p_Args.time, samplingMode);
     _superSample->getValueAtTime(p_Args.time, superSample);
 
-    float fov = presetFovDeg(lensIdx, (float)customFov);
+    bool fovLink = true;
+    _fovLink->getValueAtTime(p_Args.time, fovLink);
+    float fovSource = presetFovDeg(lensIdx, (float)customFov);
+    float fovOut = fovLink ? fovSource : (float)outputFovSlider;
+
     float par = (float)_srcClip->getPixelAspectRatio();
     if (par <= 0.0f) par = 1.0f;
 
-    p_Proc.setParams(fov, (float)ofov, (float)cscale, (float)cx, (float)cy, (float)cedge,
+    p_Proc.setParams(fovSource, fovOut, (float)cscale, (float)cedge,
                      ringStyle, (float)falloff, samplingMode, superSample, par);
     p_Proc.setDstImg(dst.get());
     p_Proc.setSrcImg(src.get());
@@ -353,12 +365,19 @@ void GenFisheyeFactory::describeInContext(OFX::ImageEffectDescriptor& p_Desc, OF
         lensPage->addChild(*p);
     }
     {
+        OFX::BooleanParamDescriptor* p = p_Desc.defineBooleanParam(kParamFovLink);
+        p->setLabels("Link Output to Source FOV", "Link Output to Source FOV", "Link Output to Source FOV");
+        p->setHint("On: the circle shows exactly the source field of view (fills the circle, no synthetic ring). Off: set Output FOV independently to push toward a wider fisheye with a synthetic outer ring.");
+        p->setDefault(true);
+        lensPage->addChild(*p);
+    }
+    {
         OFX::DoubleParamDescriptor* p = p_Desc.defineDoubleParam(kParamOutputFOV);
         p->setLabels("Output FOV", "Output FOV", "Output FOV");
         p->setHint("Field of view the full circle represents (degrees). Lower = source fills more of the circle with less synthetic ring; 180 = full fisheye with a larger synthetic ring.");
         p->setDefault(150.0);
-        p->setRange(90.0, 200.0);
-        p->setDisplayRange(90.0, 200.0);
+        p->setRange(60.0, 180.0);
+        p->setDisplayRange(60.0, 180.0);
         p->setIncrement(1.0);
         lensPage->addChild(*p);
     }
@@ -370,26 +389,6 @@ void GenFisheyeFactory::describeInContext(OFX::ImageEffectDescriptor& p_Desc, OF
         p->setRange(0.3, 1.5);
         p->setDisplayRange(0.3, 1.5);
         p->setIncrement(0.01);
-        lensPage->addChild(*p);
-    }
-    {
-        OFX::DoubleParamDescriptor* p = p_Desc.defineDoubleParam(kParamCenterX);
-        p->setLabels("Center X", "Center X", "Center X");
-        p->setHint("Horizontal offset of the circle centre (fraction of frame width).");
-        p->setDefault(0.0);
-        p->setRange(-1.0, 1.0);
-        p->setDisplayRange(-1.0, 1.0);
-        p->setIncrement(0.001);
-        lensPage->addChild(*p);
-    }
-    {
-        OFX::DoubleParamDescriptor* p = p_Desc.defineDoubleParam(kParamCenterY);
-        p->setLabels("Center Y", "Center Y", "Center Y");
-        p->setHint("Vertical offset of the circle centre (fraction of frame height).");
-        p->setDefault(0.0);
-        p->setRange(-1.0, 1.0);
-        p->setDisplayRange(-1.0, 1.0);
-        p->setIncrement(0.001);
         lensPage->addChild(*p);
     }
     {

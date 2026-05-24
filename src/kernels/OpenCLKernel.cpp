@@ -136,7 +136,7 @@ inline float sample_channel(__global const float* img, int W, int H,
 
 __kernel void GenFisheyeKernel(
     int W, int H,
-    float sourceFovDeg, float outputFovDeg, float circleScale, float centerX, float centerY,
+    float sourceFovDeg, float outputFovDeg, float circleScale,
     float circleEdgeSoftness, int ringStyle, float ringFalloff,
     int samplingMode, int superSample, float par,
     __global const float* input, __global float* output)
@@ -166,8 +166,8 @@ __kernel void GenFisheyeKernel(
         for (int jx = 0; jx < jitterN; ++jx) {
             float px = ((float)x + jHalf + (float)jx * jStep) / (float)W;
 
-            float hx = (px - (0.5f + centerX)) * adisp;
-            float hy = (py - (0.5f + centerY));
+            float hx = (px - 0.5f) * adisp;
+            float hy = (py - 0.5f);
             float rho = sqrt(hx*hx + hy*hy) / Rc;
             float aC = soft_alpha(rho, circleEdgeSoftness);
             ++samples;
@@ -274,7 +274,7 @@ static KernelCache* getOrBuildKernelCache(cl_command_queue cmdQ) {
 
 extern "C" void RunGenFisheyeKernel_CL(
     void* p_CmdQ, int W, int H,
-    float sourceFovDeg, float outputFovDeg, float circleScale, float centerX, float centerY,
+    float sourceFovDeg, float outputFovDeg, float circleScale,
     float circleEdgeSoftness, int ringStyle, float ringFalloff,
     int samplingMode, int superSample, float par,
     const float* input, float* output)
@@ -293,8 +293,6 @@ extern "C" void RunGenFisheyeKernel_CL(
     err |= clSetKernelArg(kc->kernel, i++, sizeof(float),  &sourceFovDeg);
     err |= clSetKernelArg(kc->kernel, i++, sizeof(float),  &outputFovDeg);
     err |= clSetKernelArg(kc->kernel, i++, sizeof(float),  &circleScale);
-    err |= clSetKernelArg(kc->kernel, i++, sizeof(float),  &centerX);
-    err |= clSetKernelArg(kc->kernel, i++, sizeof(float),  &centerY);
     err |= clSetKernelArg(kc->kernel, i++, sizeof(float),  &circleEdgeSoftness);
     err |= clSetKernelArg(kc->kernel, i++, sizeof(int),    &ringStyle);
     err |= clSetKernelArg(kc->kernel, i++, sizeof(float),  &ringFalloff);
