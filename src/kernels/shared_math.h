@@ -193,21 +193,17 @@ DLF_DEV_HOST float halo_bright(float luma, float threshold) {
     return (b < 0.0f) ? 0.0f : b;
 }
 
-// Sample one channel at source-normalised (u,v) with an isotropic 5-tap soft
-// blur of pixel radius softPx (0 -> sharp single tap). Maps (u,v) to pixels via
-// the rect half-extents, then averages centre + 4 axis taps.
-DLF_DEV_HOST float sample_soft(const float* img, int W, int H,
-                               float u, float v, float halfW, float halfH,
-                               int c, float softPx, int mode) {
-    float sx = (u/halfW * 0.5f + 0.5f) * (float)W;
-    float sy = (v/halfH * 0.5f + 0.5f) * (float)H;
-    if (softPx <= 0.01f) return sample_channel(img, W, H, sx, sy, c, mode);
-    float acc = sample_channel(img, W, H, sx,         sy,         c, mode);
-    acc      += sample_channel(img, W, H, sx + softPx, sy,        c, mode);
-    acc      += sample_channel(img, W, H, sx - softPx, sy,        c, mode);
-    acc      += sample_channel(img, W, H, sx,         sy + softPx, c, mode);
-    acc      += sample_channel(img, W, H, sx,         sy - softPx, c, mode);
-    return acc * 0.2f;
+// Screen-space isotropic 5-tap blur of `img` at pixel (fx,fy), channel c,
+// pixel radius r (bilinear taps). r<=0.01 -> single sharp tap.
+DLF_DEV_HOST float optics_blur5(const float* img, int W, int H,
+                                float fx, float fy, int c, float r) {
+    if (r <= 0.01f) return sample_channel(img, W, H, fx, fy, c, 0);
+    float a  = sample_channel(img, W, H, fx,     fy,     c, 0);
+    a       += sample_channel(img, W, H, fx + r, fy,     c, 0);
+    a       += sample_channel(img, W, H, fx - r, fy,     c, 0);
+    a       += sample_channel(img, W, H, fx,     fy + r, c, 0);
+    a       += sample_channel(img, W, H, fx,     fy - r, c, 0);
+    return a * 0.2f;
 }
 
 #endif // DOMELENS_SHARED_MATH_H

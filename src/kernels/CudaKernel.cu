@@ -6,7 +6,7 @@ __global__ void GenFisheyeKernel(
     float sourceFovDeg, float outputFovDeg, float circleScale,
     float circleEdgeSoftness, int ringStyle, float ringFalloff,
     int samplingMode, int superSample,
-    float caAmount, float edgeSoft, float vignette,
+    float vignette,
     float par,
     const float* input, float* output)
 {
@@ -19,8 +19,6 @@ __global__ void GenFisheyeKernel(
     const float thetaS = sourceFovDeg * 0.5f * (PI / 180.0f);
     const float K      = tanf(thetaS);
     const float sinQ   = sinf(outputFovDeg * 0.25f * (PI / 180.0f));
-    const float MAX_CA_NORM = 0.03f;
-    const float MAX_SOFT_PX = 6.0f;
     const float halfW  = source_halfW(adisp);
     const float halfH  = source_halfH(adisp);
     const float Rc     = fmaxf(circleScale * adisp * 0.5f, 1e-4f);
@@ -53,11 +51,11 @@ __global__ void GenFisheyeKernel(
             float rr, gg, bb, br = 1.0f;
             bool inside = (fabsf(u) <= halfW && fabsf(v) <= halfH && theta < (PI*0.5f - 1e-3f));
             if (inside) {
-                float caN   = fx_ramp(rho, caAmount, MAX_CA_NORM);  // normalised radial offset
-                float softPx= fx_ramp(rho, edgeSoft, MAX_SOFT_PX);
-                rr = sample_soft(input, W, H, u + caN*cosp, v + caN*sinp, halfW, halfH, 0, softPx, samplingMode);
-                gg = sample_soft(input, W, H, u,            v,            halfW, halfH, 1, softPx, samplingMode);
-                bb = sample_soft(input, W, H, u - caN*cosp, v - caN*sinp, halfW, halfH, 2, softPx, samplingMode);
+                float sx = (u/halfW * 0.5f + 0.5f) * (float)W;
+                float sy = (v/halfH * 0.5f + 0.5f) * (float)H;
+                rr = sample_channel(input, W, H, sx, sy, 0, samplingMode);
+                gg = sample_channel(input, W, H, sx, sy, 1, samplingMode);
+                bb = sample_channel(input, W, H, sx, sy, 2, samplingMode);
             } else if (ringStyle == 1) {
                 rr = gg = bb = 0.0f;
             } else {
@@ -121,7 +119,7 @@ extern "C" void RunGenFisheyeKernel(
     float sourceFovDeg, float outputFovDeg, float circleScale,
     float circleEdgeSoftness, int ringStyle, float ringFalloff,
     int samplingMode, int superSample,
-    float caAmount, float edgeSoft, float vignette,
+    float vignette,
     float par,
     const float* input, float* output)
 {
@@ -133,17 +131,60 @@ extern "C" void RunGenFisheyeKernel(
         W, H, sourceFovDeg, outputFovDeg, circleScale,
         circleEdgeSoftness, ringStyle, ringFalloff,
         samplingMode, superSample,
-        caAmount, edgeSoft, vignette,
+        vignette,
         par, input, output);
+}
+
+// ============================================================================
+// Optics — screen-space CA + radial edge blur post pass. v2.1.0.
+// ============================================================================
+__global__ void GenFisheyeOpticsKernel(
+    int W, int H, float caAmount, float edgeBlur, float circleScale, float par,
+    const float* base, float* out)
+{
+    const int x = blockIdx.x * blockDim.x + threadIdx.x;
+    const int y = blockIdx.y * blockDim.y + threadIdx.y;
+    if (x >= W || y >= H) return;
+    const float adisp = ((float)W * par) / (float)H;
+    const float Rc = fmaxf(circleScale * adisp * 0.5f, 1e-4f);
+    const float minWH = fminf((float)W, (float)H);
+    float px = ((float)x + 0.5f) / (float)W;
+    float py = ((float)y + 0.5f) / (float)H;
+    float hx = (px - 0.5f) * adisp;
+    float hy = (py - 0.5f);
+    float rho = sqrtf(hx*hx + hy*hy) / Rc;
+    float phi = atan2f(hy, hx);
+    float cosp = cosf(phi), sinp = sinf(phi);
+    float caPx   = fx_ramp(rho, caAmount,  0.02f * minWH);
+    float blurPx = fx_ramp(rho, edgeBlur,  0.01f * minWH);
+    float fx = (float)x + 0.5f, fy = (float)y + 0.5f;
+    float rr = optics_blur5(base, W, H, fx + caPx*cosp, fy + caPx*sinp, 0, blurPx);
+    float gg = optics_blur5(base, W, H, fx,             fy,            1, blurPx);
+    float bb = optics_blur5(base, W, H, fx - caPx*cosp, fy - caPx*sinp, 2, blurPx);
+    float aa = sample_channel(base, W, H, fx, fy, 3, 0);
+    int o = (y*W + x)*4;
+    out[o]=rr; out[o+1]=gg; out[o+2]=bb; out[o+3]=aa;
+}
+
+extern "C" void RunGenFisheyeOptics(
+    void* p_Stream, int W, int H, float caAmount, float edgeBlur,
+    float circleScale, float par, const float* base, float* out)
+{
+    dim3 threads(16, 16, 1);
+    dim3 blocks((W + threads.x - 1) / threads.x,
+                (H + threads.y - 1) / threads.y, 1);
+    cudaStream_t stream = static_cast<cudaStream_t>(p_Stream);
+    GenFisheyeOpticsKernel<<<blocks, threads, 0, stream>>>(
+        W, H, caAmount, edgeBlur, circleScale, par, base, out);
 }
 
 // ============================================================================
 // Halo — spectral rim bloom (separable-gaussian multi-pass). v2.1.0.
 // ============================================================================
 
-// Extract: rim-gated bright pixels, with per-channel radial spectral offset.
+// Extract: rim-gated bright pixels (samples base at the pixel centre).
 __global__ void GenFisheyeHaloExtractKernel(
-    int W, int H, float threshold, float spectral, float circleScale, float par,
+    int W, int H, float threshold, float circleScale, float par,
     const float* base, float* halo_src)
 {
     const int x = blockIdx.x * blockDim.x + threadIdx.x;
@@ -156,19 +197,12 @@ __global__ void GenFisheyeHaloExtractKernel(
     float hx = (px - 0.5f) * adisp;
     float hy = (py - 0.5f);
     float rho = sqrtf(hx*hx + hy*hy) / Rc;
-    float phi = atan2f(hy, hx);
-    float cosp = cosf(phi), sinp = sinf(phi);
-    float rim = halo_rim_mask(rho);
     int idx = (y * W + x) * 4;
     float luma = 0.299f*base[idx] + 0.587f*base[idx+1] + 0.114f*base[idx+2];
-    float factor = halo_bright(luma, threshold) * rim;
-    float specPx = fx_ramp(rho, spectral, 8.0f);  // MAX_SPEC_PX
-    float rC = sample_channel(base, W, H, ((float)x+0.5f) + specPx*cosp, ((float)y+0.5f) + specPx*sinp, 0, 0);
-    float gC = base[idx+1];
-    float bC = sample_channel(base, W, H, ((float)x+0.5f) - specPx*cosp, ((float)y+0.5f) - specPx*sinp, 2, 0);
-    halo_src[idx+0] = rC * factor;
-    halo_src[idx+1] = gC * factor;
-    halo_src[idx+2] = bC * factor;
+    float factor = halo_bright(luma, threshold) * halo_rim_mask(rho);
+    halo_src[idx+0] = base[idx+0] * factor;
+    halo_src[idx+1] = base[idx+1] * factor;
+    halo_src[idx+2] = base[idx+2] * factor;
     halo_src[idx+3] = factor;
 }
 
@@ -193,22 +227,31 @@ __global__ void GenFisheyeHaloBlurHKernel(
     out[o]=sR*iw; out[o+1]=sG*iw; out[o+2]=sB*iw; out[o+3]=sA*iw;
 }
 
-// Separable Gaussian, vertical, then additive composite over base with alpha raise.
+// Separable Gaussian, vertical, with a per-channel radial spectral offset so the
+// blurred halo gets rainbow edges, then additive composite over base.
 __global__ void GenFisheyeHaloBlurVCompositeKernel(
-    int W, int H, float radius, float strength,
+    int W, int H, float radius, float strength, float spectral, float circleScale, float par,
     const float* halo_h, const float* base, float* out)
 {
     const int x = blockIdx.x * blockDim.x + threadIdx.x;
     const int y = blockIdx.y * blockDim.y + threadIdx.y;
     if (x >= W || y >= H) return;
+    const float adisp = ((float)W * par) / (float)H;
+    const float Rc = fmaxf(circleScale * adisp * 0.5f, 1e-4f);
+    float px = ((float)x + 0.5f) / (float)W, py = ((float)y + 0.5f) / (float)H;
+    float hx = (px - 0.5f) * adisp, hy = (py - 0.5f);
+    float rho = sqrtf(hx*hx + hy*hy) / Rc;
+    float phi = atan2f(hy, hx); float cosp = cosf(phi), sinp = sinf(phi);
+    float specPx = spectral * radius * 0.5f;  // post-blur, scales with halo size -> visible
     int R = (int)ceilf(radius);
     float sigma = radius / 3.0f;
     float sR=0,sG=0,sB=0,wsum=0;
     for (int j = -R; j <= R; ++j) {
-        int yy = y + j; if (yy < 0 || yy >= H) continue;
         float w = gaussian_weight((float)j, sigma);
-        int idx = (yy*W + x)*4;
-        sR+=halo_h[idx]*w; sG+=halo_h[idx+1]*w; sB+=halo_h[idx+2]*w; wsum+=w;
+        sR += sample_channel(halo_h, W, H, (float)x+0.5f + specPx*cosp, (float)y+0.5f + (float)j + specPx*sinp, 0, 0)*w;
+        sG += sample_channel(halo_h, W, H, (float)x+0.5f,               (float)y+0.5f + (float)j,               1, 0)*w;
+        sB += sample_channel(halo_h, W, H, (float)x+0.5f - specPx*cosp, (float)y+0.5f + (float)j - specPx*sinp, 2, 0)*w;
+        wsum += w;
     }
     float iw = (wsum>1e-6f)?1.0f/wsum:0.0f;
     float hR=sR*iw*strength, hG=sG*iw*strength, hB=sB*iw*strength;
@@ -222,7 +265,7 @@ __global__ void GenFisheyeHaloBlurVCompositeKernel(
 }
 
 extern "C" void RunGenFisheyeHaloExtract(
-    void* p_Stream, int W, int H, float threshold, float spectral,
+    void* p_Stream, int W, int H, float threshold,
     float circleScale, float par, const float* base, float* halo_src)
 {
     dim3 threads(16, 16, 1);
@@ -230,7 +273,7 @@ extern "C" void RunGenFisheyeHaloExtract(
                 (H + threads.y - 1) / threads.y, 1);
     cudaStream_t stream = static_cast<cudaStream_t>(p_Stream);
     GenFisheyeHaloExtractKernel<<<blocks, threads, 0, stream>>>(
-        W, H, threshold, spectral, circleScale, par, base, halo_src);
+        W, H, threshold, circleScale, par, base, halo_src);
 }
 
 extern "C" void RunGenFisheyeHaloBlurH(
@@ -246,6 +289,7 @@ extern "C" void RunGenFisheyeHaloBlurH(
 
 extern "C" void RunGenFisheyeHaloBlurVComposite(
     void* p_Stream, int W, int H, float radius, float strength,
+    float spectral, float circleScale, float par,
     const float* halo_h, const float* base, float* out)
 {
     dim3 threads(16, 16, 1);
@@ -253,5 +297,5 @@ extern "C" void RunGenFisheyeHaloBlurVComposite(
                 (H + threads.y - 1) / threads.y, 1);
     cudaStream_t stream = static_cast<cudaStream_t>(p_Stream);
     GenFisheyeHaloBlurVCompositeKernel<<<blocks, threads, 0, stream>>>(
-        W, H, radius, strength, halo_h, base, out);
+        W, H, radius, strength, spectral, circleScale, par, halo_h, base, out);
 }

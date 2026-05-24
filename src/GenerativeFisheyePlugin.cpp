@@ -31,7 +31,7 @@
 #define kParamSamplingMode    "samplingMode"
 #define kParamSuperSample     "superSample"
 #define kParamChromaticAberration "chromaticAberration"
-#define kParamEdgeSoftness    "edgeSoftness"
+#define kParamEdgeBlur        "edgeBlur"
 #define kParamVignette        "vignette"
 #define kParamHaloStrength    "haloStrength"
 #define kParamHaloThreshold   "haloThreshold"
@@ -50,7 +50,7 @@ extern "C" void RunGenFisheyeKernel(
     float sourceFovDeg, float outputFovDeg, float circleScale,
     float circleEdgeSoftness, int ringStyle, float ringFalloff,
     int samplingMode, int superSample,
-    float caAmount, float edgeSoft, float vignette,
+    float vignette,
     float par,
     const float* input, float* output);
 
@@ -59,28 +59,38 @@ extern "C" void RunGenFisheyeKernel_CL(
     float sourceFovDeg, float outputFovDeg, float circleScale,
     float circleEdgeSoftness, int ringStyle, float ringFalloff,
     int samplingMode, int superSample,
-    float caAmount, float edgeSoft, float vignette,
+    float vignette,
     float par,
     const float* input, float* output);
 
+// Optics post pass
+extern "C" void RunGenFisheyeOptics(
+    void* p_Stream, int W, int H, float caAmount, float edgeBlur,
+    float circleScale, float par, const float* base, float* out);
+extern "C" void RunGenFisheyeOptics_CL(
+    void* p_CmdQ, int W, int H, float caAmount, float edgeBlur,
+    float circleScale, float par, const float* base, float* out);
+
 // Halo multi-pass (CUDA)
 extern "C" void RunGenFisheyeHaloExtract(
-    void* p_Stream, int W, int H, float threshold, float spectral,
+    void* p_Stream, int W, int H, float threshold,
     float circleScale, float par, const float* base, float* halo_src);
 extern "C" void RunGenFisheyeHaloBlurH(
     void* p_Stream, int W, int H, float radius, const float* in, float* out);
 extern "C" void RunGenFisheyeHaloBlurVComposite(
     void* p_Stream, int W, int H, float radius, float strength,
+    float spectral, float circleScale, float par,
     const float* halo_h, const float* base, float* out);
 
 // Halo multi-pass (OpenCL)
 extern "C" void RunGenFisheyeHaloExtract_CL(
-    void* p_CmdQ, int W, int H, float threshold, float spectral,
+    void* p_CmdQ, int W, int H, float threshold,
     float circleScale, float par, const float* base, float* halo_src);
 extern "C" void RunGenFisheyeHaloBlurH_CL(
     void* p_CmdQ, int W, int H, float radius, const float* in, float* out);
 extern "C" void RunGenFisheyeHaloBlurVComposite_CL(
     void* p_CmdQ, int W, int H, float radius, float strength,
+    float spectral, float circleScale, float par,
     const float* halo_h, const float* base, float* out);
 
 ////////////////////////////////////////////////////////////////////////////////
@@ -93,7 +103,7 @@ public:
         : OFX::ImageProcessor(p_Instance), _srcImg(nullptr),
           _fov(120.f), _ofov(150.f), _cscale(0.86f), _cedge(0.005f),
           _falloff(0.5f), _par(1.f), _ringStyle(0), _samplingMode(2), _superSample(1),
-          _ca(0.15f), _edgeSoft(0.10f), _vig(0.20f),
+          _ca(0.15f), _edgeBlur(0.10f), _vig(0.20f),
           _haloStr(0.5f), _haloThr(0.75f), _haloSize(0.3f), _haloSpec(0.5f) {}
 
     virtual void processImagesCUDA() override;
@@ -103,12 +113,12 @@ public:
     void setSrcImg(OFX::Image* p_SrcImg) { _srcImg = p_SrcImg; }
     void setParams(float fov, float ofov, float cscale, float cedge,
                    int ringStyle, float falloff, int samplingMode, int superSample, float par,
-                   float ca, float edgeSoft, float vignette,
+                   float ca, float edgeBlur, float vignette,
                    float haloStrength, float haloThreshold, float haloSize, float haloSpectral) {
         _fov = fov; _ofov = ofov; _cscale = cscale; _cedge = cedge;
         _ringStyle = ringStyle; _falloff = falloff;
         _samplingMode = samplingMode; _superSample = superSample; _par = par;
-        _ca = ca; _edgeSoft = edgeSoft; _vig = vignette;
+        _ca = ca; _edgeBlur = edgeBlur; _vig = vignette;
         _haloStr = haloStrength; _haloThr = haloThreshold;
         _haloSize = haloSize; _haloSpec = haloSpectral;
     }
@@ -117,6 +127,7 @@ private:
     // CPU main pass over [win], writing straight-RGBA*A into `dstBuf` (W*H*4),
     // or into the destination image when dstBuf is null.
     void cpuMainPass(OfxRectI win, int W, int H, const float* src, float* dstBuf);
+    void cpuOptics(int W, int H, const float* base, float* out);
     void cpuHaloExtract(int W, int H, const float* base, float* halo_src);
     void cpuHaloBlurH(int W, int H, float radius, const float* in, float* out);
     void cpuHaloBlurVComposite(OfxRectI win, int W, int H, float radius,
@@ -125,7 +136,7 @@ private:
     OFX::Image* _srcImg;
     float _fov, _ofov, _cscale, _cedge, _falloff, _par;
     int   _ringStyle, _samplingMode, _superSample;
-    float _ca, _edgeSoft, _vig;
+    float _ca, _edgeBlur, _vig;
     float _haloStr, _haloThr, _haloSize, _haloSpec;
 };
 
@@ -137,32 +148,59 @@ void GenFisheyeProcessor::processImagesCUDA() {
     const float* in  = static_cast<const float*>(_srcImg->getPixelData());
     float*       out = static_cast<float*>(_dstImg->getPixelData());
 
-    if (_haloStr <= 0.0f) {
+    const bool needOptics = (_ca > 0.0f || _edgeBlur > 0.0f);
+    const bool needHalo   = (_haloStr > 0.0f);
+    const size_t bytes = totalPixels * 4 * sizeof(float);
+
+    if (!needOptics && !needHalo) {
         // Single-pass: main kernel straight into the destination (today's path).
         RunGenFisheyeKernel(_pCudaStream, W, H, _fov, _ofov, _cscale, _cedge,
                             _ringStyle, _falloff, _samplingMode, _superSample,
-                            _ca, _edgeSoft, _vig, _par, in, out);
+                            _vig, _par, in, out);
         return;
     }
 
-    // Halo on: main -> base, extract -> halo_a, blurH -> halo_b, blurV+composite -> out.
+    if (needOptics && !needHalo) {
+        // main -> base, Optics(base -> out).
+        float* base = nullptr;
+        cudaMalloc((void**)&base, bytes);
+        RunGenFisheyeKernel(_pCudaStream, W, H, _fov, _ofov, _cscale, _cedge,
+                            _ringStyle, _falloff, _samplingMode, _superSample,
+                            _vig, _par, in, base);
+        RunGenFisheyeOptics(_pCudaStream, W, H, _ca, _edgeBlur, _cscale, _par, base, out);
+        cudaFree(base);
+        return;
+    }
+
+    // Halo on (optics optional): main -> base; if optics: Optics(base -> cur) else cur=base;
+    // Extract(cur -> halo_a); BlurH(halo_a -> halo_b); BlurVComposite(halo_b, cur -> out).
     float* base   = nullptr;
+    float* optBuf = nullptr;
     float* halo_a = nullptr;
     float* halo_b = nullptr;
-    cudaMalloc((void**)&base,   totalPixels * 4 * sizeof(float));
-    cudaMalloc((void**)&halo_a, totalPixels * 4 * sizeof(float));
-    cudaMalloc((void**)&halo_b, totalPixels * 4 * sizeof(float));
+    cudaMalloc((void**)&base,   bytes);
+    cudaMalloc((void**)&halo_a, bytes);
+    cudaMalloc((void**)&halo_b, bytes);
 
     RunGenFisheyeKernel(_pCudaStream, W, H, _fov, _ofov, _cscale, _cedge,
                         _ringStyle, _falloff, _samplingMode, _superSample,
-                        _ca, _edgeSoft, _vig, _par, in, base);
+                        _vig, _par, in, base);
+
+    float* cur = base;
+    if (needOptics) {
+        cudaMalloc((void**)&optBuf, bytes);
+        RunGenFisheyeOptics(_pCudaStream, W, H, _ca, _edgeBlur, _cscale, _par, base, optBuf);
+        cur = optBuf;
+    }
 
     const float radiusPx = _haloSize * 0.15f * fminf((float)W, (float)H);
-    RunGenFisheyeHaloExtract(_pCudaStream, W, H, _haloThr, _haloSpec, _cscale, _par, base, halo_a);
+    RunGenFisheyeHaloExtract(_pCudaStream, W, H, _haloThr, _cscale, _par, cur, halo_a);
     RunGenFisheyeHaloBlurH(_pCudaStream, W, H, radiusPx, halo_a, halo_b);
-    RunGenFisheyeHaloBlurVComposite(_pCudaStream, W, H, radiusPx, _haloStr, halo_b, base, out);
+    RunGenFisheyeHaloBlurVComposite(_pCudaStream, W, H, radiusPx, _haloStr,
+                                    _haloSpec, _cscale, _par, halo_b, cur, out);
 
     cudaFree(base);
+    if (optBuf) cudaFree(optBuf);
     cudaFree(halo_a);
     cudaFree(halo_b);
 }
@@ -175,31 +213,56 @@ void GenFisheyeProcessor::processImagesOpenCL() {
     const float* in  = static_cast<const float*>(_srcImg->getPixelData());
     float*       out = static_cast<float*>(_dstImg->getPixelData());
 
-    if (_haloStr <= 0.0f) {
+    const bool needOptics = (_ca > 0.0f || _edgeBlur > 0.0f);
+    const bool needHalo   = (_haloStr > 0.0f);
+
+    if (!needOptics && !needHalo) {
         RunGenFisheyeKernel_CL(_pOpenCLCmdQ, W, H, _fov, _ofov, _cscale, _cedge,
                                _ringStyle, _falloff, _samplingMode, _superSample,
-                               _ca, _edgeSoft, _vig, _par, in, out);
+                               _vig, _par, in, out);
         return;
     }
 
     cl_command_queue cmdQ = static_cast<cl_command_queue>(_pOpenCLCmdQ);
     cl_context ctx = nullptr;
     clGetCommandQueueInfo(cmdQ, CL_QUEUE_CONTEXT, sizeof(ctx), &ctx, nullptr);
+    const size_t bytes = totalPixels * 4 * sizeof(float);
 
-    cl_mem base   = clCreateBuffer(ctx, CL_MEM_READ_WRITE, totalPixels * 4 * sizeof(float), nullptr, nullptr);
-    cl_mem halo_a = clCreateBuffer(ctx, CL_MEM_READ_WRITE, totalPixels * 4 * sizeof(float), nullptr, nullptr);
-    cl_mem halo_b = clCreateBuffer(ctx, CL_MEM_READ_WRITE, totalPixels * 4 * sizeof(float), nullptr, nullptr);
+    if (needOptics && !needHalo) {
+        cl_mem base = clCreateBuffer(ctx, CL_MEM_READ_WRITE, bytes, nullptr, nullptr);
+        RunGenFisheyeKernel_CL(_pOpenCLCmdQ, W, H, _fov, _ofov, _cscale, _cedge,
+                               _ringStyle, _falloff, _samplingMode, _superSample,
+                               _vig, _par, in, (float*)base);
+        RunGenFisheyeOptics_CL(_pOpenCLCmdQ, W, H, _ca, _edgeBlur, _cscale, _par, (float*)base, out);
+        clReleaseMemObject(base);
+        return;
+    }
+
+    // Halo on (optics optional).
+    cl_mem base   = clCreateBuffer(ctx, CL_MEM_READ_WRITE, bytes, nullptr, nullptr);
+    cl_mem optBuf = nullptr;
+    cl_mem halo_a = clCreateBuffer(ctx, CL_MEM_READ_WRITE, bytes, nullptr, nullptr);
+    cl_mem halo_b = clCreateBuffer(ctx, CL_MEM_READ_WRITE, bytes, nullptr, nullptr);
 
     RunGenFisheyeKernel_CL(_pOpenCLCmdQ, W, H, _fov, _ofov, _cscale, _cedge,
                            _ringStyle, _falloff, _samplingMode, _superSample,
-                           _ca, _edgeSoft, _vig, _par, in, (float*)base);
+                           _vig, _par, in, (float*)base);
+
+    cl_mem cur = base;
+    if (needOptics) {
+        optBuf = clCreateBuffer(ctx, CL_MEM_READ_WRITE, bytes, nullptr, nullptr);
+        RunGenFisheyeOptics_CL(_pOpenCLCmdQ, W, H, _ca, _edgeBlur, _cscale, _par, (float*)base, (float*)optBuf);
+        cur = optBuf;
+    }
 
     const float radiusPx = _haloSize * 0.15f * fminf((float)W, (float)H);
-    RunGenFisheyeHaloExtract_CL(_pOpenCLCmdQ, W, H, _haloThr, _haloSpec, _cscale, _par, (float*)base, (float*)halo_a);
+    RunGenFisheyeHaloExtract_CL(_pOpenCLCmdQ, W, H, _haloThr, _cscale, _par, (float*)cur, (float*)halo_a);
     RunGenFisheyeHaloBlurH_CL(_pOpenCLCmdQ, W, H, radiusPx, (float*)halo_a, (float*)halo_b);
-    RunGenFisheyeHaloBlurVComposite_CL(_pOpenCLCmdQ, W, H, radiusPx, _haloStr, (float*)halo_b, (float*)base, out);
+    RunGenFisheyeHaloBlurVComposite_CL(_pOpenCLCmdQ, W, H, radiusPx, _haloStr,
+                                       _haloSpec, _cscale, _par, (float*)halo_b, (float*)cur, out);
 
     clReleaseMemObject(base);
+    if (optBuf) clReleaseMemObject(optBuf);
     clReleaseMemObject(halo_a);
     clReleaseMemObject(halo_b);
 }
@@ -210,27 +273,56 @@ void GenFisheyeProcessor::multiThreadProcessImages(OfxRectI win) {
     const int H = bounds.y2 - bounds.y1;
     const float* src = static_cast<const float*>(_srcImg->getPixelData());
 
-    if (_haloStr <= 0.0f) {
+    const bool needOptics = (_ca > 0.0f || _edgeBlur > 0.0f);
+    const bool needHalo   = (_haloStr > 0.0f);
+
+    if (!needOptics && !needHalo) {
         // Single-pass: main kernel straight into the destination (today's path).
         cpuMainPass(win, W, H, src, nullptr);
         return;
     }
 
-    // Halo on: compute the full main pass into base, then extract -> halo_a,
-    // blurH -> halo_b, blurV+composite over `win` into the destination.
-    // The main + extract + blurH passes need the full image; only the final
-    // composite is windowed (one thread tile per call).
+    // The main + optics + extract + blurH passes need the full image; only the
+    // final stage is windowed (one thread tile per call). Compute full-image
+    // intermediates, then write the windowed result into the destination.
+    OfxRectI fullWin = bounds;
+
+    if (needOptics && !needHalo) {
+        std::vector<float> base((size_t)W * H * 4, 0.0f);
+        cpuMainPass(fullWin, W, H, src, base.data());
+        // cpuOptics writes the full image into a buffer; copy the window out.
+        std::vector<float> opt((size_t)W * H * 4, 0.0f);
+        cpuOptics(W, H, base.data(), opt.data());
+        for (int y = win.y1; y < win.y2; ++y) {
+            float* dst = static_cast<float*>(_dstImg->getPixelAddress(win.x1, y));
+            const float* s = opt.data() + ((size_t)y * W + win.x1) * 4;
+            for (int x = win.x1; x < win.x2; ++x) {
+                dst[0]=s[0]; dst[1]=s[1]; dst[2]=s[2]; dst[3]=s[3];
+                dst += 4; s += 4;
+            }
+        }
+        return;
+    }
+
+    // Halo on (optics optional).
     std::vector<float> base((size_t)W * H * 4, 0.0f);
     std::vector<float> halo_a((size_t)W * H * 4, 0.0f);
     std::vector<float> halo_b((size_t)W * H * 4, 0.0f);
 
-    OfxRectI fullWin = bounds;
     cpuMainPass(fullWin, W, H, src, base.data());
 
+    std::vector<float> optBuf;
+    const float* cur = base.data();
+    if (needOptics) {
+        optBuf.assign((size_t)W * H * 4, 0.0f);
+        cpuOptics(W, H, base.data(), optBuf.data());
+        cur = optBuf.data();
+    }
+
     const float radiusPx = _haloSize * 0.15f * fminf((float)W, (float)H);
-    cpuHaloExtract(W, H, base.data(), halo_a.data());
+    cpuHaloExtract(W, H, cur, halo_a.data());
     cpuHaloBlurH(W, H, radiusPx, halo_a.data(), halo_b.data());
-    cpuHaloBlurVComposite(win, W, H, radiusPx, halo_b.data(), base.data());
+    cpuHaloBlurVComposite(win, W, H, radiusPx, halo_b.data(), cur);
 }
 
 void GenFisheyeProcessor::cpuMainPass(OfxRectI win, int W, int H,
@@ -247,9 +339,6 @@ void GenFisheyeProcessor::cpuMainPass(OfxRectI win, int W, int H,
     const int jitterN = (_superSample == 0) ? 1 : (_superSample == 1 ? 2 : 4);
     const float jStep = 1.0f / (float)jitterN;
     const float jHalf = jStep * 0.5f;
-
-    const float MAX_CA_NORM = 0.03f;
-    const float MAX_SOFT_PX = 6.0f;
 
     for (int y = win.y1; y < win.y2; ++y) {
         if (_effect.abort()) break;
@@ -277,11 +366,11 @@ void GenFisheyeProcessor::cpuMainPass(OfxRectI win, int W, int H,
                     float rr, gg, bb, br = 1.0f;
                     bool inside = (fabsf(u) <= halfW && fabsf(v) <= halfH && theta < (PI*0.5f - 1e-3f));
                     if (inside) {
-                        float caN   = fx_ramp(rho, _ca, MAX_CA_NORM);  // normalised radial offset
-                        float softPx= fx_ramp(rho, _edgeSoft, MAX_SOFT_PX);
-                        rr = sample_soft(src, W, H, u + caN*cosp, v + caN*sinp, halfW, halfH, 0, softPx, _samplingMode);
-                        gg = sample_soft(src, W, H, u,            v,            halfW, halfH, 1, softPx, _samplingMode);
-                        bb = sample_soft(src, W, H, u - caN*cosp, v - caN*sinp, halfW, halfH, 2, softPx, _samplingMode);
+                        float sx = (u/halfW * 0.5f + 0.5f) * (float)W;
+                        float sy = (v/halfH * 0.5f + 0.5f) * (float)H;
+                        rr = sample_channel(src, W, H, sx, sy, 0, _samplingMode);
+                        gg = sample_channel(src, W, H, sx, sy, 1, _samplingMode);
+                        bb = sample_channel(src, W, H, sx, sy, 2, _samplingMode);
                     } else if (_ringStyle == 1) {
                         rr = gg = bb = 0.0f;
                     } else {
@@ -337,7 +426,36 @@ void GenFisheyeProcessor::cpuMainPass(OfxRectI win, int W, int H,
     }
 }
 
-// Extract: rim-gated bright pixels, with per-channel radial spectral offset.
+// Optics: screen-space CA + radial edge blur post pass. Mirrors
+// GenFisheyeOpticsKernel. Writes the full image into `out`.
+void GenFisheyeProcessor::cpuOptics(int W, int H, const float* base, float* out) {
+    const float adisp = ((float)W * _par) / (float)H;
+    const float Rc = fmaxf(_cscale * adisp * 0.5f, 1e-4f);
+    const float minWH = fminf((float)W, (float)H);
+    for (int y = 0; y < H; ++y) {
+        if (_effect.abort()) break;
+        for (int x = 0; x < W; ++x) {
+            float px = ((float)x + 0.5f) / (float)W;
+            float py = ((float)y + 0.5f) / (float)H;
+            float hx = (px - 0.5f) * adisp;
+            float hy = (py - 0.5f);
+            float rho = sqrtf(hx*hx + hy*hy) / Rc;
+            float phi = atan2f(hy, hx);
+            float cosp = cosf(phi), sinp = sinf(phi);
+            float caPx   = fx_ramp(rho, _ca, 0.02f * minWH);
+            float blurPx = fx_ramp(rho, _edgeBlur, 0.01f * minWH);
+            float fx = (float)x + 0.5f, fy = (float)y + 0.5f;
+            float rr = optics_blur5(base, W, H, fx + caPx*cosp, fy + caPx*sinp, 0, blurPx);
+            float gg = optics_blur5(base, W, H, fx,             fy,            1, blurPx);
+            float bb = optics_blur5(base, W, H, fx - caPx*cosp, fy - caPx*sinp, 2, blurPx);
+            float aa = sample_channel(base, W, H, fx, fy, 3, 0);
+            int o = (y*W + x)*4;
+            out[o]=rr; out[o+1]=gg; out[o+2]=bb; out[o+3]=aa;
+        }
+    }
+}
+
+// Extract: rim-gated bright pixels (samples base at the pixel centre).
 // Mirrors GenFisheyeHaloExtractKernel exactly.
 void GenFisheyeProcessor::cpuHaloExtract(int W, int H, const float* base, float* halo_src) {
     const float adisp = ((float)W * _par) / (float)H;
@@ -350,19 +468,12 @@ void GenFisheyeProcessor::cpuHaloExtract(int W, int H, const float* base, float*
             float hx = (px - 0.5f) * adisp;
             float hy = (py - 0.5f);
             float rho = sqrtf(hx*hx + hy*hy) / Rc;
-            float phi = atan2f(hy, hx);
-            float cosp = cosf(phi), sinp = sinf(phi);
-            float rim = halo_rim_mask(rho);
             int idx = (y * W + x) * 4;
             float luma = 0.299f*base[idx] + 0.587f*base[idx+1] + 0.114f*base[idx+2];
-            float factor = halo_bright(luma, _haloThr) * rim;
-            float specPx = fx_ramp(rho, _haloSpec, 8.0f);  // MAX_SPEC_PX
-            float rC = sample_channel(base, W, H, ((float)x+0.5f) + specPx*cosp, ((float)y+0.5f) + specPx*sinp, 0, 0);
-            float gC = base[idx+1];
-            float bC = sample_channel(base, W, H, ((float)x+0.5f) - specPx*cosp, ((float)y+0.5f) - specPx*sinp, 2, 0);
-            halo_src[idx+0] = rC * factor;
-            halo_src[idx+1] = gC * factor;
-            halo_src[idx+2] = bC * factor;
+            float factor = halo_bright(luma, _haloThr) * halo_rim_mask(rho);
+            halo_src[idx+0] = base[idx+0] * factor;
+            halo_src[idx+1] = base[idx+1] * factor;
+            halo_src[idx+2] = base[idx+2] * factor;
             halo_src[idx+3] = factor;
         }
     }
@@ -395,18 +506,26 @@ void GenFisheyeProcessor::cpuHaloBlurH(int W, int H, float radius,
 // GenFisheyeHaloBlurVCompositeKernel.
 void GenFisheyeProcessor::cpuHaloBlurVComposite(OfxRectI win, int W, int H, float radius,
                                                 const float* halo_h, const float* base) {
+    const float adisp = ((float)W * _par) / (float)H;
+    const float Rc = fmaxf(_cscale * adisp * 0.5f, 1e-4f);
+    const float specPx = _haloSpec * radius * 0.5f;  // post-blur, scales with halo size
     int R = (int)ceilf(radius);
     float sigma = radius / 3.0f;
     for (int y = win.y1; y < win.y2; ++y) {
         if (_effect.abort()) break;
         float* dst = static_cast<float*>(_dstImg->getPixelAddress(win.x1, y));
         for (int x = win.x1; x < win.x2; ++x) {
+            float px = ((float)x + 0.5f) / (float)W, py = ((float)y + 0.5f) / (float)H;
+            float hx = (px - 0.5f) * adisp, hy = (py - 0.5f);
+            float rho = sqrtf(hx*hx + hy*hy) / Rc;
+            float phi = atan2f(hy, hx); float cosp = cosf(phi), sinp = sinf(phi);
             float sR=0,sG=0,sB=0,wsum=0;
             for (int j = -R; j <= R; ++j) {
-                int yy = y + j; if (yy < 0 || yy >= H) continue;
                 float w = gaussian_weight((float)j, sigma);
-                int idx = (yy*W + x)*4;
-                sR+=halo_h[idx]*w; sG+=halo_h[idx+1]*w; sB+=halo_h[idx+2]*w; wsum+=w;
+                sR += sample_channel(halo_h, W, H, (float)x+0.5f + specPx*cosp, (float)y+0.5f + (float)j + specPx*sinp, 0, 0)*w;
+                sG += sample_channel(halo_h, W, H, (float)x+0.5f,               (float)y+0.5f + (float)j,               1, 0)*w;
+                sB += sample_channel(halo_h, W, H, (float)x+0.5f - specPx*cosp, (float)y+0.5f + (float)j - specPx*sinp, 2, 0)*w;
+                wsum += w;
             }
             float iw = (wsum>1e-6f)?1.0f/wsum:0.0f;
             float hR=sR*iw*_haloStr, hG=sG*iw*_haloStr, hB=sB*iw*_haloStr;
@@ -446,7 +565,7 @@ private:
     OFX::ChoiceParam* _samplingMode;
     OFX::ChoiceParam* _superSample;
     OFX::DoubleParam* _chromatic;
-    OFX::DoubleParam* _edgeSoftParam;
+    OFX::DoubleParam* _edgeBlurParam;
     OFX::DoubleParam* _vignetteParam;
     OFX::DoubleParam* _haloStrength;
     OFX::DoubleParam* _haloThreshold;
@@ -470,7 +589,7 @@ GenFisheyePlugin::GenFisheyePlugin(OfxImageEffectHandle p_Handle)
     _samplingMode   = fetchChoiceParam(kParamSamplingMode);
     _superSample    = fetchChoiceParam(kParamSuperSample);
     _chromatic      = fetchDoubleParam(kParamChromaticAberration);
-    _edgeSoftParam  = fetchDoubleParam(kParamEdgeSoftness);
+    _edgeBlurParam  = fetchDoubleParam(kParamEdgeBlur);
     _vignetteParam  = fetchDoubleParam(kParamVignette);
     _haloStrength   = fetchDoubleParam(kParamHaloStrength);
     _haloThreshold  = fetchDoubleParam(kParamHaloThreshold);
@@ -505,7 +624,7 @@ void GenFisheyePlugin::setupAndProcess(GenFisheyeProcessor& p_Proc, const OFX::R
 
     int lensIdx = 0, ringStyle = 0, samplingMode = 0, superSample = 0;
     double customFov, outputFovSlider, cscale, cedge, falloff;
-    double ca, edgeSoft, vignette;
+    double ca, edgeBlur, vignette;
     double haloStrength, haloThreshold, haloSize, haloSpectral;
     _sourceLens->getValueAtTime(p_Args.time, lensIdx);
     _customFov->getValueAtTime(p_Args.time, customFov);
@@ -517,7 +636,7 @@ void GenFisheyePlugin::setupAndProcess(GenFisheyeProcessor& p_Proc, const OFX::R
     _samplingMode->getValueAtTime(p_Args.time, samplingMode);
     _superSample->getValueAtTime(p_Args.time, superSample);
     _chromatic->getValueAtTime(p_Args.time, ca);
-    _edgeSoftParam->getValueAtTime(p_Args.time, edgeSoft);
+    _edgeBlurParam->getValueAtTime(p_Args.time, edgeBlur);
     _vignetteParam->getValueAtTime(p_Args.time, vignette);
     _haloStrength->getValueAtTime(p_Args.time, haloStrength);
     _haloThreshold->getValueAtTime(p_Args.time, haloThreshold);
@@ -534,7 +653,7 @@ void GenFisheyePlugin::setupAndProcess(GenFisheyeProcessor& p_Proc, const OFX::R
 
     p_Proc.setParams(fovSource, fovOut, (float)cscale, (float)cedge,
                      ringStyle, (float)falloff, samplingMode, superSample, par,
-                     (float)ca, (float)edgeSoft, (float)vignette,
+                     (float)ca, (float)edgeBlur, (float)vignette,
                      (float)haloStrength, (float)haloThreshold,
                      (float)haloSize, (float)haloSpectral);
     p_Proc.setDstImg(dst.get());
@@ -711,9 +830,9 @@ void GenFisheyeFactory::describeInContext(OFX::ImageEffectDescriptor& p_Desc, OF
         opticsPage->addChild(*p);
     }
     {
-        OFX::DoubleParamDescriptor* p = p_Desc.defineDoubleParam(kParamEdgeSoftness);
-        p->setLabels("Edge Softness", "Edge Softness", "Edge Softness");
-        p->setHint("Resolution falloff toward the rim (subtle blur), zero at centre.");
+        OFX::DoubleParamDescriptor* p = p_Desc.defineDoubleParam(kParamEdgeBlur);
+        p->setLabels("Edge Blur", "Edge Blur", "Edge Blur");
+        p->setHint("Resolution falloff toward the rim (radial blur), zero at centre.");
         p->setDefault(0.10); p->setRange(0.0, 1.0); p->setDisplayRange(0.0, 1.0); p->setIncrement(0.01);
         opticsPage->addChild(*p);
     }
