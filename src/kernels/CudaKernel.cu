@@ -57,16 +57,21 @@ __global__ void GenFisheyeKernel(
                 rr = gg = bb = 0.0f;
             } else {
                 float r_bnd = ring_boundary(cosp, sinp, halfW, halfH);
-                float r_mir = 2.0f * r_bnd - r_src;
-                if (r_mir < 0.0f) r_mir = 0.0f;
-                if (r_mir > r_bnd) r_mir = r_bnd;
                 float theta_bnd = atanf(r_bnd * K);
                 float rho_bnd = equisolid_forward(theta_bnd);
+                // Reflect the ring across the barrel boundary in screen (rho)
+                // space — bounded, so the whole ring maps back onto real source
+                // content (edge -> inward) instead of collapsing to the centre.
+                float rho_mir = 2.0f * rho_bnd - rho;
+                if (rho_mir < 0.0f) rho_mir = 0.0f;
+                if (rho_mir > rho_bnd) rho_mir = rho_bnd;
+                float theta_m = equisolid_inverse(rho_mir);
+                float r_m = genfish_r_src(theta_m, K);
                 float p = (rho - rho_bnd) / fmaxf(1.0f - rho_bnd, 1e-4f);
                 if (p < 0.0f) p = 0.0f;
                 if (p > 1.0f) p = 1.0f;
                 float spreadPx = ringFalloff * p * 8.0f;
-                float um = r_mir * cosp, vm = r_mir * sinp;
+                float um = r_m * cosp, vm = r_m * sinp;
                 float sxm = (um/halfW * 0.5f + 0.5f) * (float)W;
                 float sym = (vm/halfH * 0.5f + 0.5f) * (float)H;
                 float rs = 0.f, gs = 0.f, bs = 0.f; int n = 0;
