@@ -17,56 +17,65 @@
 
 #ifdef _WIN32
 #include <windows.h>
-#endif
+#include <share.h>   // _SH_DENYNO
+#include <cerrno>
 
-#ifdef _WIN32
-// Read Resolve's UI language from its own log (the last `UI language is set to
-// "XX"` line). Returns 1=Chinese, 0=other/English, -1=unknown (no log / no line).
+// [TEMP DIAGNOSTIC] append a line to %APPDATA%\DomeLens_i18n_debug.txt
+static void i18nDebug(const std::string& msg) {
+    char* ad = nullptr; size_t n = 0;
+    if (_dupenv_s(&ad, &n, "APPDATA") != 0 || !ad) return;
+    std::string p = std::string(ad) + "\\DomeLens_i18n_debug.txt";
+    free(ad);
+    FILE* f = nullptr;
+    if (fopen_s(&f, p.c_str(), "ab") != 0 || !f) return;
+    SYSTEMTIME st; GetLocalTime(&st);
+    char ts[40];
+    sprintf_s(ts, "[%04d-%02d-%02d %02d:%02d:%02d] ", st.wYear, st.wMonth, st.wDay, st.wHour, st.wMinute, st.wSecond);
+    fputs(ts, f); fputs(msg.c_str(), f); fputc('\n', f); fclose(f);
+}
+
+// Read Resolve's UI language from its log; 1=zh, 0=en/other, -1=unknown.
 static int resolveLogLang() {
     char* appdata = nullptr; size_t n = 0;
-    if (_dupenv_s(&appdata, &n, "APPDATA") != 0 || !appdata) return -1;
+    if (_dupenv_s(&appdata, &n, "APPDATA") != 0 || !appdata) { i18nDebug("resolveLogLang: APPDATA unset"); return -1; }
     std::string path = std::string(appdata) +
         "\\Blackmagic Design\\DaVinci Resolve\\Support\\logs\\davinci_resolve.log";
     free(appdata);
-    FILE* f = nullptr;
-    if (fopen_s(&f, path.c_str(), "rb") != 0 || !f) return -1;
-    fseek(f, 0, SEEK_END);
-    long sz = ftell(f);
-    if (sz <= 0) { fclose(f); return -1; }
-    const long TAIL = 262144;                 // last 256 KB is plenty at startup
-    long start = (sz > TAIL) ? sz - TAIL : 0;
+    FILE* f = _fsopen(path.c_str(), "rb", _SH_DENYNO);   // share-friendly: read a file Resolve is writing
+    if (!f) { i18nDebug(std::string("resolveLogLang: open FAIL errno=") + std::to_string((long)errno) + " path=" + path); return -1; }
+    fseek(f, 0, SEEK_END); long sz = ftell(f);
+    if (sz <= 0) { fclose(f); i18nDebug("resolveLogLang: empty log"); return -1; }
+    const long TAIL = 262144; long start = (sz > TAIL) ? sz - TAIL : 0;
     fseek(f, start, SEEK_SET);
-    std::string buf;
-    buf.resize((size_t)(sz - start));
-    size_t rd = fread(&buf[0], 1, buf.size(), f);
-    fclose(f);
-    buf.resize(rd);
+    std::string buf; buf.resize((size_t)(sz - start));
+    size_t rd = fread(&buf[0], 1, buf.size(), f); fclose(f); buf.resize(rd);
     const char* key = "UI language is set to \"";
-    size_t pos = buf.rfind(key);              // last occurrence = current session
-    if (pos == std::string::npos) return -1;
+    size_t pos = buf.rfind(key);
+    if (pos == std::string::npos) { i18nDebug(std::string("resolveLogLang: key NOT found in ") + std::to_string((long)rd) + " bytes"); return -1; }
     size_t v = pos + strlen(key);
-    if (v + 1 >= buf.size()) return -1;
-    // value like en / zh-CN / ja ...  -> Chinese iff it starts with "zh"
-    return (buf[v] == 'z' && buf[v + 1] == 'h') ? 1 : 0;
+    if (v + 1 >= buf.size()) { i18nDebug("resolveLogLang: value truncated"); return -1; }
+    int r = (buf[v] == 'z' && buf[v + 1] == 'h') ? 1 : 0;
+    std::string val; val += buf[v]; val += buf[v + 1];
+    i18nDebug(std::string("resolveLogLang: OK value='") + val + "' -> " + (r ? "zh" : "en/other"));
+    return r;
 }
 #endif
 
-// Bilingual UI language, detected once:
-//   1) Resolve's own UI language (from its log) if determinable
-//   2) else the Windows system UI language
-// Resolve can't re-label live, so there is no in-UI switch.
 static bool isZh() {
     static int cached = -1;
     if (cached < 0) {
-        int lang = -1;                        // -1 unknown, 0 = en/other, 1 = zh
+        int lang = -1;
 #ifdef _WIN32
         lang = resolveLogLang();
+        int fromLog = lang;
         if (lang < 0) {
             LANGID lid = GetUserDefaultUILanguage();
             lang = (PRIMARYLANGID(lid) == LANG_CHINESE) ? 1 : 0;
+            i18nDebug(std::string("isZh: log unknown -> system LANGID primary=") + std::to_string((int)PRIMARYLANGID(lid)) + " (zh? " + ((PRIMARYLANGID(lid)==LANG_CHINESE)?"yes":"no") + ")");
         }
+        cached = (lang == 1) ? 1 : 0;
+        i18nDebug(std::string("isZh: fromLog=") + std::to_string(fromLog) + " final decision=" + (cached ? "ZH" : "EN"));
 #endif
-        cached = (lang == 1) ? 1 : 0;         // non-Windows / unknown -> English
     }
     return cached != 0;
 }
