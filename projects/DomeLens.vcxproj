@@ -82,9 +82,9 @@
     </Link>
     <PostBuildEvent>
       <Message>Creating bundle...</Message>
-      <Command>if not exist "$(OutDir)DomeLens.ofx.bundle\Contents\Resources" mkdir "$(OutDir)DomeLens.ofx.bundle\Contents\Resources"
-if not exist "$(OutDir)DomeLens.ofx.bundle\Contents\Win64" mkdir "$(OutDir)DomeLens.ofx.bundle\Contents\Win64"
-copy /Y "$(TargetPath)" /B "$(OutDir)DomeLens.ofx.bundle\Contents\Win64\DomeLens.ofx" /B
+      <Command>if not exist "$(OutDir)Fisheye.egotv.ofx.bundle\Contents\Resources" mkdir "$(OutDir)Fisheye.egotv.ofx.bundle\Contents\Resources"
+if not exist "$(OutDir)Fisheye.egotv.ofx.bundle\Contents\Win64" mkdir "$(OutDir)Fisheye.egotv.ofx.bundle\Contents\Win64"
+copy /Y "$(TargetPath)" /B "$(OutDir)Fisheye.egotv.ofx.bundle\Contents\Win64\Fisheye.egotv.ofx" /B
 </Command>
     </PostBuildEvent>
     <CudaCompile>
@@ -114,9 +114,9 @@ copy /Y "$(TargetPath)" /B "$(OutDir)DomeLens.ofx.bundle\Contents\Win64\DomeLens
     </Link>
     <PostBuildEvent>
       <Message>Creating bundle...</Message>
-      <Command>if not exist "$(OutDir)DomeLens.ofx.bundle\Contents\Resources" mkdir "$(OutDir)DomeLens.ofx.bundle\Contents\Resources"
-if not exist "$(OutDir)DomeLens.ofx.bundle\Contents\Win64" mkdir "$(OutDir)DomeLens.ofx.bundle\Contents\Win64"
-copy /Y "$(TargetPath)" /B "$(OutDir)DomeLens.ofx.bundle\Contents\Win64\DomeLens.ofx" /B
+      <Command>if not exist "$(OutDir)Fisheye.egotv.ofx.bundle\Contents\Resources" mkdir "$(OutDir)Fisheye.egotv.ofx.bundle\Contents\Resources"
+if not exist "$(OutDir)Fisheye.egotv.ofx.bundle\Contents\Win64" mkdir "$(OutDir)Fisheye.egotv.ofx.bundle\Contents\Win64"
+copy /Y "$(TargetPath)" /B "$(OutDir)Fisheye.egotv.ofx.bundle\Contents\Win64\Fisheye.egotv.ofx" /B
 </Command>
     </PostBuildEvent>
     <CudaCompile>

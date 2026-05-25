@@ -69,10 +69,10 @@ static bool isZh() {
 }
 static const char* T(const char* en, const char* zh) { return isZh() ? zh : en; }
 
-#define kPluginName        "Generative Fisheye"
-#define kPluginGrouping    "DomeLens"
+#define kPluginName        "egotv.Fisheye"
+#define kPluginGrouping    "egotv"
 #define kPluginDescription "Reproject wide footage into a 180-degree circular fisheye, synthesising the peripheral ring (radial mirror + falloff)."
-#define kPluginIdentifier  "com.vibecoding.domelens.genfisheye"
+#define kPluginIdentifier  "com.egotv.fisheye"
 #define kPluginVersionMajor 2
 #define kPluginVersionMinor 0
 
