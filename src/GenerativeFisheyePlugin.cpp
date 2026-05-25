@@ -1,6 +1,8 @@
 #include <stdio.h>
+#include <stdlib.h>
 #include <cmath>
 #include <memory>
+#include <string>
 #include <vector>
 
 #include "ofxsImageEffect.h"
@@ -17,17 +19,54 @@
 #include <windows.h>
 #endif
 
-// Bilingual UI: Chinese system UI language -> Chinese strings, else English.
-// Detected once; Resolve can't re-label live so there is no in-UI switch.
+#ifdef _WIN32
+// Read Resolve's UI language from its own log (the last `UI language is set to
+// "XX"` line). Returns 1=Chinese, 0=other/English, -1=unknown (no log / no line).
+static int resolveLogLang() {
+    char* appdata = nullptr; size_t n = 0;
+    if (_dupenv_s(&appdata, &n, "APPDATA") != 0 || !appdata) return -1;
+    std::string path = std::string(appdata) +
+        "\\Blackmagic Design\\DaVinci Resolve\\Support\\logs\\davinci_resolve.log";
+    free(appdata);
+    FILE* f = nullptr;
+    if (fopen_s(&f, path.c_str(), "rb") != 0 || !f) return -1;
+    fseek(f, 0, SEEK_END);
+    long sz = ftell(f);
+    if (sz <= 0) { fclose(f); return -1; }
+    const long TAIL = 262144;                 // last 256 KB is plenty at startup
+    long start = (sz > TAIL) ? sz - TAIL : 0;
+    fseek(f, start, SEEK_SET);
+    std::string buf;
+    buf.resize((size_t)(sz - start));
+    size_t rd = fread(&buf[0], 1, buf.size(), f);
+    fclose(f);
+    buf.resize(rd);
+    const char* key = "UI language is set to \"";
+    size_t pos = buf.rfind(key);              // last occurrence = current session
+    if (pos == std::string::npos) return -1;
+    size_t v = pos + strlen(key);
+    if (v + 1 >= buf.size()) return -1;
+    // value like en / zh-CN / ja ...  -> Chinese iff it starts with "zh"
+    return (buf[v] == 'z' && buf[v + 1] == 'h') ? 1 : 0;
+}
+#endif
+
+// Bilingual UI language, detected once:
+//   1) Resolve's own UI language (from its log) if determinable
+//   2) else the Windows system UI language
+// Resolve can't re-label live, so there is no in-UI switch.
 static bool isZh() {
     static int cached = -1;
     if (cached < 0) {
+        int lang = -1;                        // -1 unknown, 0 = en/other, 1 = zh
 #ifdef _WIN32
-        LANGID lid = GetUserDefaultUILanguage();
-        cached = (PRIMARYLANGID(lid) == LANG_CHINESE) ? 1 : 0;
-#else
-        cached = 0;
+        lang = resolveLogLang();
+        if (lang < 0) {
+            LANGID lid = GetUserDefaultUILanguage();
+            lang = (PRIMARYLANGID(lid) == LANG_CHINESE) ? 1 : 0;
+        }
 #endif
+        cached = (lang == 1) ? 1 : 0;         // non-Windows / unknown -> English
     }
     return cached != 0;
 }
