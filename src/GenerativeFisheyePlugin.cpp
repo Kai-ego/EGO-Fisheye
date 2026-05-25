@@ -375,7 +375,15 @@ void GenFisheyeProcessor::cpuMainPass(OfxRectI win, int W, int H,
                         gg = sample_channel(src, W, H, sx, sy, 1, _samplingMode);
                         bb = sample_channel(src, W, H, sx, sy, 2, _samplingMode);
                     } else if (_ringStyle == 1) {
-                        rr = gg = bb = 0.0f;
+                        // Edge fill = Edge Stretch: clamp to the nearest
+                        // source-edge pixel along this azimuth (radial streaks).
+                        float r_bnd = ring_boundary(cosp, sinp, halfW, halfH);
+                        float ue = r_bnd * cosp, ve = r_bnd * sinp;
+                        float sxe = (ue/halfW * 0.5f + 0.5f) * (float)W;
+                        float sye = (ve/halfH * 0.5f + 0.5f) * (float)H;
+                        rr = sample_channel(src, W, H, sxe, sye, 0, _samplingMode);
+                        gg = sample_channel(src, W, H, sxe, sye, 1, _samplingMode);
+                        bb = sample_channel(src, W, H, sxe, sye, 2, _samplingMode);
                     } else {
                         float r_bnd = ring_boundary(cosp, sinp, halfW, halfH);
                         float theta_bnd = atanf(r_bnd * K);
