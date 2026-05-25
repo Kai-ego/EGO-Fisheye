@@ -1,10 +1,12 @@
-# DomeLens OFX — Generative Fisheye (v2.2.0)
+# DomeLens OFX — Generative Fisheye (v2.3.0)
 
 GPU fisheye effect for DaVinci Resolve. A single plugin that reprojects ordinary wide footage into a physically-faithful circular fisheye and synthesises the peripheral ring the source lens never captured, then layers optical imperfections (chromatic aberration, edge blur, vignette, spectral rim halo) for a real-lens look.
 
 **Plugin:** "Generative Fisheye" under **OpenFX > DomeLens**. Identifier `com.vibecoding.domelens.genfisheye`. Bundle `DomeLens.ofx.bundle`.
 
-> v2.0.0 replaced the old dual **Fisheye (pow)** + **Sphere (Taylor)** effects with this single reprojecting fisheye. v2.1.0 added the optical post-fx layer. v2.2.0 reorganises the UI into Lens / FX groups, adds lens presets + an Edge Fill mode + a Quality preset, raises the Edge Blur ceiling, and makes Edge Blur achromatic.
+> v2.0.0 replaced the old dual **Fisheye (pow)** + **Sphere (Taylor)** effects with this single reprojecting fisheye. v2.1.0 added the optical post-fx layer. v2.2.0 reorganises the UI into Lens / FX groups, adds lens presets + an Edge Fill mode + a Quality preset, raises the Edge Blur ceiling, and makes Edge Blur achromatic. v2.3.0 adds a bilingual (Simplified Chinese / English) UI.
+
+**Language:** the parameter UI is bilingual and auto-selected — it follows **DaVinci Resolve's** UI language (read from Resolve's own log), falling back to the **Windows** system language if that can't be determined. The effect name "Generative Fisheye" and group "DomeLens" stay English. Detection happens once when the effect is described; switch Resolve's language and relaunch to change it.
 
 ## How it works
 
@@ -70,6 +72,7 @@ Backends: CUDA / OpenCL / CPU (Windows x64), kept logically identical. A standal
 
 ## Changelog
 
+- **v2.3.0** — Bilingual (Simplified Chinese / English) parameter UI, auto-selected: follows DaVinci Resolve's UI language (parsed from Resolve's log via a share-mode read), falling back to the Windows system language. Effect name / group stay English. Compiled with `/utf-8` so the Chinese labels are emitted as UTF-8.
 - **v2.2.0** — UI grouped into collapsible **Lens** / **FX** sections. Added full-frame lens presets (10/12/16/18/20/24/28mm; 24mm merged with iPhone Main). New **Edge Fill** mode (Mirror / Edge Stretch). New **Quality** preset replacing the separate Sampling Mode + Supersampling controls. **Edge Blur** ceiling raised 1→3 and its disk densified to 17 taps (smooth at large radius); Edge Blur made **achromatic** (decoupled from the spectral CA spread).
 - **v2.1.0** — Optical post-fx: lateral chromatic aberration (Simple/Spectral), gaussian-disk edge blur, radial vignette, content-driven spectral rim halo (separable-gaussian multi-pass, skipped when off). Dropped the Ring Style / Ring Falloff / Halo Size controls.
 - **v2.0.0** — Replaced the dual pow-Fisheye + Taylor-Sphere effects with a single Generative Fisheye: rectilinear→equisolid reprojection, synthetic mirror ring (screen-space, rim-anchored), Output FOV decoupled from Source FOV, FOV link toggle. Baseline source iPhone Ultra Wide (120°).
