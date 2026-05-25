@@ -26,8 +26,8 @@
 #define kParamCircleScale     "circleScale"
 #define kParamFovLink         "fovLink"
 #define kParamCircleEdgeSoft  "circleEdgeSoftness"
-#define kParamSamplingMode    "samplingMode"
-#define kParamSuperSample     "superSample"
+#define kParamEdgeFill        "edgeFill"
+#define kParamQuality         "quality"
 #define kParamChromaticAberration "chromaticAberration"
 #define kParamCAMode          "caMode"
 #define kParamEdgeBlur        "edgeBlur"
@@ -36,13 +36,17 @@
 #define kParamHaloThreshold   "haloThreshold"
 #define kParamHaloSpectral    "haloSpectral"
 
-// Preset diagonal FOV (degrees): 0=iPhone Ultra Wide, 1=FF 16mm, 2=FF 18mm,
-// 3=iPhone Main / FF 24mm, 4=Custom. (Full-frame diag 43.27mm.)
+// Preset diagonal FOV (degrees), FOV descending. Full-frame diag 43.27mm.
+// 0=FF10mm 1=FF12mm 2=iPhone UltraWide 3=FF16 4=FF18 5=FF20 6=iPhoneMain/FF24 7=FF28 8=Custom.
 static float presetFovDeg(int lensIdx, float customFov) {
-    if (lensIdx == 0) return 120.0f;
-    if (lensIdx == 1) return 107.0f;
-    if (lensIdx == 2) return 100.0f;
-    if (lensIdx == 3) return 84.0f;
+    if (lensIdx == 0) return 130.0f;
+    if (lensIdx == 1) return 122.0f;
+    if (lensIdx == 2) return 120.0f;
+    if (lensIdx == 3) return 107.0f;
+    if (lensIdx == 4) return 100.0f;
+    if (lensIdx == 5) return 94.0f;
+    if (lensIdx == 6) return 84.0f;
+    if (lensIdx == 7) return 75.0f;
     return customFov;
 }
 
@@ -593,8 +597,8 @@ private:
     OFX::DoubleParam* _outputFov;
     OFX::DoubleParam* _circleScale;
     OFX::DoubleParam* _circleEdgeSoft;
-    OFX::ChoiceParam* _samplingMode;
-    OFX::ChoiceParam* _superSample;
+    OFX::ChoiceParam* _edgeFill;
+    OFX::ChoiceParam* _quality;
     OFX::DoubleParam* _chromatic;
     OFX::ChoiceParam* _caModeParam;
     OFX::DoubleParam* _edgeBlurParam;
@@ -615,8 +619,8 @@ GenFisheyePlugin::GenFisheyePlugin(OfxImageEffectHandle p_Handle)
     _outputFov      = fetchDoubleParam(kParamOutputFOV);
     _circleScale    = fetchDoubleParam(kParamCircleScale);
     _circleEdgeSoft = fetchDoubleParam(kParamCircleEdgeSoft);
-    _samplingMode   = fetchChoiceParam(kParamSamplingMode);
-    _superSample    = fetchChoiceParam(kParamSuperSample);
+    _edgeFill = fetchChoiceParam(kParamEdgeFill);
+    _quality  = fetchChoiceParam(kParamQuality);
     _chromatic      = fetchDoubleParam(kParamChromaticAberration);
     _caModeParam    = fetchChoiceParam(kParamCAMode);
     _edgeBlurParam  = fetchDoubleParam(kParamEdgeBlur);
@@ -651,7 +655,7 @@ void GenFisheyePlugin::setupAndProcess(GenFisheyeProcessor& p_Proc, const OFX::R
     std::unique_ptr<OFX::Image> dst(_dstClip->fetchImage(p_Args.time));
     std::unique_ptr<OFX::Image> src(_srcClip->fetchImage(p_Args.time));
 
-    int lensIdx = 0, samplingMode = 0, superSample = 0, caMode = 1;
+    int lensIdx = 0, caMode = 1, edgeFill = 0, quality = 2;
     double customFov, outputFovSlider, cscale, cedge;
     double ca, edgeBlur, vignette;
     double haloStrength, haloThreshold, haloSpectral;
@@ -660,8 +664,8 @@ void GenFisheyePlugin::setupAndProcess(GenFisheyeProcessor& p_Proc, const OFX::R
     _outputFov->getValueAtTime(p_Args.time, outputFovSlider);
     _circleScale->getValueAtTime(p_Args.time, cscale);
     _circleEdgeSoft->getValueAtTime(p_Args.time, cedge);
-    _samplingMode->getValueAtTime(p_Args.time, samplingMode);
-    _superSample->getValueAtTime(p_Args.time, superSample);
+    _edgeFill->getValueAtTime(p_Args.time, edgeFill);
+    _quality->getValueAtTime(p_Args.time, quality);
     _chromatic->getValueAtTime(p_Args.time, ca);
     _caModeParam->getValueAtTime(p_Args.time, caMode);
     _edgeBlurParam->getValueAtTime(p_Args.time, edgeBlur);
@@ -678,8 +682,17 @@ void GenFisheyePlugin::setupAndProcess(GenFisheyeProcessor& p_Proc, const OFX::R
     float par = (float)_srcClip->getPixelAspectRatio();
     if (par <= 0.0f) par = 1.0f;
 
+    // Quality preset -> sampling kernel + supersampling.
+    int samplingMode, superSample;
+    switch (quality) {
+        case 0: samplingMode = 0; superSample = 0; break; // Low:    Bilinear, off
+        case 1: samplingMode = 1; superSample = 0; break; // Medium: Bicubic, off
+        case 3: samplingMode = 2; superSample = 2; break; // Best:   Lanczos4, 4x
+        default: samplingMode = 2; superSample = 1; break; // High:   Lanczos4, 2x
+    }
+
     p_Proc.setParams(fovSource, fovOut, (float)cscale, (float)cedge,
-                     0, 0.0f, samplingMode, superSample, par,
+                     edgeFill, 0.0f, samplingMode, superSample, par,
                      (float)ca, caMode, (float)edgeBlur, (float)vignette,
                      (float)haloStrength, (float)haloThreshold,
                      (float)haloSpectral);
@@ -754,12 +767,16 @@ void GenFisheyeFactory::describeInContext(OFX::ImageEffectDescriptor& p_Desc, OF
         OFX::ChoiceParamDescriptor* c = p_Desc.defineChoiceParam(kParamSourceLens);
         c->setLabels("Source Lens", "Source Lens", "Source Lens");
         c->setHint("Diagonal field of view of the source footage. Used to reproject correctly.");
-        c->appendOption("iPhone Ultra Wide (120 deg)");    // 0
-        c->appendOption("Full-frame 16mm (107 deg)");      // 1
-        c->appendOption("Full-frame 18mm (100 deg)");      // 2
-        c->appendOption("iPhone Main / FF 24mm (84 deg)"); // 3
-        c->appendOption("Custom");                          // 4
-        c->setDefault(0);
+        c->appendOption("Full-frame 10mm (130 deg)");      // 0
+        c->appendOption("Full-frame 12mm (122 deg)");      // 1
+        c->appendOption("iPhone Ultra Wide (120 deg)");    // 2
+        c->appendOption("Full-frame 16mm (107 deg)");      // 3
+        c->appendOption("Full-frame 18mm (100 deg)");      // 4
+        c->appendOption("Full-frame 20mm (94 deg)");       // 5
+        c->appendOption("iPhone Main / FF 24mm (84 deg)"); // 6
+        c->appendOption("Full-frame 28mm (75 deg)");       // 7
+        c->appendOption("Custom");                          // 8
+        c->setDefault(2);
         c->setParent(*lensGroup);
     }
     {
@@ -810,23 +827,23 @@ void GenFisheyeFactory::describeInContext(OFX::ImageEffectDescriptor& p_Desc, OF
         p->setParent(*lensGroup);
     }
     {
-        OFX::ChoiceParamDescriptor* c = p_Desc.defineChoiceParam(kParamSamplingMode);
-        c->setLabels("Sampling Mode", "Sampling Mode", "Sampling Mode");
-        c->setHint("Pixel resampling kernel. Lanczos4 is sharpest, bilinear is fastest.");
-        c->appendOption("Bilinear"); // 0
-        c->appendOption("Bicubic");  // 1
-        c->appendOption("Lanczos4"); // 2
-        c->setDefault(2);
+        OFX::ChoiceParamDescriptor* c = p_Desc.defineChoiceParam(kParamEdgeFill);
+        c->setLabels("Edge Fill", "Edge Fill", "Edge Fill");
+        c->setHint("How the synthetic outer ring is generated when Output FOV exceeds the source FOV. Mirror reflects the source edge inward; Edge Stretch smears the nearest edge pixel outward into radial streaks.");
+        c->appendOption("Mirror");        // 0
+        c->appendOption("Edge Stretch");  // 1
+        c->setDefault(0);
         c->setParent(*lensGroup);
     }
     {
-        OFX::ChoiceParamDescriptor* c = p_Desc.defineChoiceParam(kParamSuperSample);
-        c->setLabels("Supersampling", "Supersampling", "Supersampling");
-        c->setHint("Anti-aliasing via stochastic super-sampling.");
-        c->appendOption("Off"); // 0
-        c->appendOption("2x");  // 1
-        c->appendOption("4x");  // 2
-        c->setDefault(1);       // 2x
+        OFX::ChoiceParamDescriptor* c = p_Desc.defineChoiceParam(kParamQuality);
+        c->setLabels("Quality", "Quality", "Quality");
+        c->setHint("Render quality preset. Low=Bilinear; Medium=Bicubic; High=Lanczos4 + 2x; Best=Lanczos4 + 4x.");
+        c->appendOption("Low");     // 0  Bilinear, off
+        c->appendOption("Medium");  // 1  Bicubic, off
+        c->appendOption("High");    // 2  Lanczos4, 2x
+        c->appendOption("Best");    // 3  Lanczos4, 4x
+        c->setDefault(2);
         c->setParent(*lensGroup);
     }
 
