@@ -66,6 +66,7 @@
       <Optimization>Disabled</Optimization>
       <AdditionalIncludeDirectories>..\vendor\openfx-sdk\OpenFX-1.4\include;..\vendor\openfx-sdk\Support\include;%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
       <PreprocessorDefinitions>WIN32;_DEBUG;_WINDOWS;_USRDLL;%(PreprocessorDefinitions)</PreprocessorDefinitions>
+      <AdditionalOptions>/utf-8 %(AdditionalOptions)</AdditionalOptions>
       <MinimalRebuild>true</MinimalRebuild>
       <BasicRuntimeChecks>EnableFastChecks</BasicRuntimeChecks>
       <RuntimeLibrary>MultiThreadedDebugDLL</RuntimeLibrary>
@@ -97,6 +98,7 @@ copy /Y "$(TargetPath)" /B "$(OutDir)DomeLens.ofx.bundle\Contents\Win64\DomeLens
     <ClCompile>
       <AdditionalIncludeDirectories>..\vendor\openfx-sdk\OpenFX-1.4\include;..\vendor\openfx-sdk\Support\include;%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
       <PreprocessorDefinitions>WIN32;NDEBUG;_WINDOWS;_USRDLL;%(PreprocessorDefinitions)</PreprocessorDefinitions>
+      <AdditionalOptions>/utf-8 %(AdditionalOptions)</AdditionalOptions>
       <RuntimeLibrary>MultiThreadedDLL</RuntimeLibrary>
       <PrecompiledHeader />
       <WarningLevel>Level3</WarningLevel>

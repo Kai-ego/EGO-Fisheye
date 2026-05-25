@@ -13,6 +13,26 @@
 #include <CL/cl.h>
 #include <cuda_runtime.h>
 
+#ifdef _WIN32
+#include <windows.h>
+#endif
+
+// Bilingual UI: Chinese system UI language -> Chinese strings, else English.
+// Detected once; Resolve can't re-label live so there is no in-UI switch.
+static bool isZh() {
+    static int cached = -1;
+    if (cached < 0) {
+#ifdef _WIN32
+        LANGID lid = GetUserDefaultUILanguage();
+        cached = (PRIMARYLANGID(lid) == LANG_CHINESE) ? 1 : 0;
+#else
+        cached = 0;
+#endif
+    }
+    return cached != 0;
+}
+static const char* T(const char* en, const char* zh) { return isZh() ? zh : en; }
+
 #define kPluginName        "Generative Fisheye"
 #define kPluginGrouping    "DomeLens"
 #define kPluginDescription "Reproject wide footage into a 180-degree circular fisheye, synthesising the peripheral ring (radial mirror + falloff)."
@@ -723,7 +743,7 @@ public:
 void GenFisheyeFactory::describe(OFX::ImageEffectDescriptor& p_Desc) {
     p_Desc.setLabels(kPluginName, kPluginName, kPluginName);
     p_Desc.setPluginGrouping(kPluginGrouping);
-    p_Desc.setPluginDescription(kPluginDescription);
+    p_Desc.setPluginDescription(T(kPluginDescription, "把广角素材重投影成圆形鱼眼，并合成边缘外圈。"));
     p_Desc.addSupportedContext(OFX::eContextFilter);
     p_Desc.addSupportedContext(OFX::eContextGeneral);
     p_Desc.addSupportedBitDepth(OFX::eBitDepthFloat);
@@ -758,31 +778,31 @@ void GenFisheyeFactory::describeInContext(OFX::ImageEffectDescriptor& p_Desc, OF
     // ---- Groups (Resolve renders GroupParam as collapsible sections; it
     //      ignores PageParam, so we use groups instead of pages) ----
     OFX::GroupParamDescriptor* lensGroup = p_Desc.defineGroupParam("Lens");
-    lensGroup->setLabels("Lens", "Lens", "Lens");
+    lensGroup->setLabels(T("Lens", "镜头"), T("Lens", "镜头"), T("Lens", "镜头"));
     OFX::GroupParamDescriptor* fxGroup = p_Desc.defineGroupParam("FX");
-    fxGroup->setLabels("FX", "FX", "FX");
+    fxGroup->setLabels(T("FX", "特效"), T("FX", "特效"), T("FX", "特效"));
 
     // ---- Group: Lens (projection + render quality) ----
     {
         OFX::ChoiceParamDescriptor* c = p_Desc.defineChoiceParam(kParamSourceLens);
-        c->setLabels("Source Lens", "Source Lens", "Source Lens");
-        c->setHint("Diagonal field of view of the source footage. Used to reproject correctly.");
-        c->appendOption("Full-frame 10mm (130 deg)");      // 0
-        c->appendOption("Full-frame 12mm (122 deg)");      // 1
-        c->appendOption("iPhone Ultra Wide (120 deg)");    // 2
-        c->appendOption("Full-frame 16mm (107 deg)");      // 3
-        c->appendOption("Full-frame 18mm (100 deg)");      // 4
-        c->appendOption("Full-frame 20mm (94 deg)");       // 5
-        c->appendOption("iPhone Main / FF 24mm (84 deg)"); // 6
-        c->appendOption("Full-frame 28mm (75 deg)");       // 7
-        c->appendOption("Custom");                          // 8
+        c->setLabels(T("Source Lens", "源镜头"), T("Source Lens", "源镜头"), T("Source Lens", "源镜头"));
+        c->setHint(T("Diagonal field of view of the source footage. Used to reproject correctly.", "源素材的对角视场角，用于正确重投影。"));
+        c->appendOption(T("Full-frame 10mm (130 deg)", "全画幅 10mm (130°)"));      // 0
+        c->appendOption(T("Full-frame 12mm (122 deg)", "全画幅 12mm (122°)"));      // 1
+        c->appendOption(T("iPhone Ultra Wide (120 deg)", "iPhone 超广角 (120°)"));    // 2
+        c->appendOption(T("Full-frame 16mm (107 deg)", "全画幅 16mm (107°)"));      // 3
+        c->appendOption(T("Full-frame 18mm (100 deg)", "全画幅 18mm (100°)"));      // 4
+        c->appendOption(T("Full-frame 20mm (94 deg)", "全画幅 20mm (94°)"));       // 5
+        c->appendOption(T("iPhone Main / FF 24mm (84 deg)", "iPhone 主摄 / 全画幅 24mm (84°)")); // 6
+        c->appendOption(T("Full-frame 28mm (75 deg)", "全画幅 28mm (75°)"));       // 7
+        c->appendOption(T("Custom", "自定义"));                          // 8
         c->setDefault(2);
         c->setParent(*lensGroup);
     }
     {
         OFX::DoubleParamDescriptor* p = p_Desc.defineDoubleParam(kParamCustomSourceFOV);
-        p->setLabels("Custom Source FOV", "Custom Source FOV", "Custom Source FOV");
-        p->setHint("Diagonal FOV in degrees. Used only when Source Lens = Custom.");
+        p->setLabels(T("Custom Source FOV", "源FOV"), T("Custom Source FOV", "源FOV"), T("Custom Source FOV", "源FOV"));
+        p->setHint(T("Diagonal FOV in degrees. Used only when Source Lens = Custom.", "对角视场角（度），仅当源镜头=自定义时生效。"));
         p->setDefault(120.0);
         p->setRange(60.0, 180.0);
         p->setDisplayRange(60.0, 180.0);
@@ -791,15 +811,15 @@ void GenFisheyeFactory::describeInContext(OFX::ImageEffectDescriptor& p_Desc, OF
     }
     {
         OFX::BooleanParamDescriptor* p = p_Desc.defineBooleanParam(kParamFovLink);
-        p->setLabels("Link Output to Source FOV", "Link Output to Source FOV", "Link Output to Source FOV");
-        p->setHint("On: the circle shows exactly the source field of view (fills the circle, no synthetic ring). Off: set Output FOV independently to push toward a wider fisheye with a synthetic outer ring.");
+        p->setLabels(T("Link Output to Source FOV", "输出锁定源 FOV"), T("Link Output to Source FOV", "输出锁定源 FOV"), T("Link Output to Source FOV", "输出锁定源 FOV"));
+        p->setHint(T("On: the circle shows exactly the source field of view (fills the circle, no synthetic ring). Off: set Output FOV independently to push toward a wider fisheye with a synthetic outer ring.", "开：圆形正好显示源视场（填满圆，无合成外圈）。关：独立设置输出 FOV，推向更广鱼眼并产生合成外圈。"));
         p->setDefault(true);
         p->setParent(*lensGroup);
     }
     {
         OFX::DoubleParamDescriptor* p = p_Desc.defineDoubleParam(kParamOutputFOV);
-        p->setLabels("Output FOV", "Output FOV", "Output FOV");
-        p->setHint("Field of view the full circle represents (degrees). Lower = source fills more of the circle with less synthetic ring; 180 = full fisheye with a larger synthetic ring.");
+        p->setLabels(T("Output FOV", "输出 FOV"), T("Output FOV", "输出 FOV"), T("Output FOV", "输出 FOV"));
+        p->setHint(T("Field of view the full circle represents (degrees). Lower = source fills more of the circle with less synthetic ring; 180 = full fisheye with a larger synthetic ring.", "整个圆代表的视场角（度）。越低源填充越多、合成环越少；180=满鱼眼+更大合成环。"));
         p->setDefault(150.0);
         p->setRange(60.0, 180.0);
         p->setDisplayRange(60.0, 180.0);
@@ -808,8 +828,8 @@ void GenFisheyeFactory::describeInContext(OFX::ImageEffectDescriptor& p_Desc, OF
     }
     {
         OFX::DoubleParamDescriptor* p = p_Desc.defineDoubleParam(kParamCircleScale);
-        p->setLabels("Circle Scale", "Circle Scale", "Circle Scale");
-        p->setHint("On-screen size of the fisheye circle (diameter as fraction of frame width). Screen size only; does not change the projection.");
+        p->setLabels(T("Circle Scale", "球面缩放"), T("Circle Scale", "球面缩放"), T("Circle Scale", "球面缩放"));
+        p->setHint(T("On-screen size of the fisheye circle (diameter as fraction of frame width). Screen size only; does not change the projection.", "屏幕上鱼眼圆的大小（直径占画面宽的比例）。仅屏幕尺寸，不改变投影。保持圆≥画框可把上下合成环裁到画外。"));
         p->setDefault(0.86);
         p->setRange(0.3, 1.5);
         p->setDisplayRange(0.3, 1.5);
@@ -818,8 +838,8 @@ void GenFisheyeFactory::describeInContext(OFX::ImageEffectDescriptor& p_Desc, OF
     }
     {
         OFX::DoubleParamDescriptor* p = p_Desc.defineDoubleParam(kParamCircleEdgeSoft);
-        p->setLabels("Circle Edge Softness", "Circle Edge Softness", "Circle Edge Softness");
-        p->setHint("Anti-aliasing width of the circle edge against the black surround.");
+        p->setLabels(T("Circle Edge Softness", "边缘软化"), T("Circle Edge Softness", "边缘软化"), T("Circle Edge Softness", "边缘软化"));
+        p->setHint(T("Anti-aliasing width of the circle edge against the black surround.", "圆轮廓与黑色背景之间的抗锯齿宽度。"));
         p->setDefault(0.005);
         p->setRange(0.0, 0.05);
         p->setDisplayRange(0.0, 0.05);
@@ -828,21 +848,21 @@ void GenFisheyeFactory::describeInContext(OFX::ImageEffectDescriptor& p_Desc, OF
     }
     {
         OFX::ChoiceParamDescriptor* c = p_Desc.defineChoiceParam(kParamEdgeFill);
-        c->setLabels("Edge Fill", "Edge Fill", "Edge Fill");
-        c->setHint("How the synthetic outer ring is generated when Output FOV exceeds the source FOV. Mirror reflects the source edge inward; Edge Stretch smears the nearest edge pixel outward into radial streaks.");
-        c->appendOption("Mirror");        // 0
-        c->appendOption("Edge Stretch");  // 1
+        c->setLabels(T("Edge Fill", "边缘填充"), T("Edge Fill", "边缘填充"), T("Edge Fill", "边缘填充"));
+        c->setHint(T("How the synthetic outer ring is generated when Output FOV exceeds the source FOV. Mirror reflects the source edge inward; Edge Stretch smears the nearest edge pixel outward into radial streaks.", "输出 FOV 超过源 FOV 时如何生成合成外圈。镜像=反射源边缘向内；边缘拉伸=把最近的边缘像素向外拉成放射条纹。"));
+        c->appendOption(T("Mirror", "镜像"));        // 0
+        c->appendOption(T("Edge Stretch", "边缘拉伸"));  // 1
         c->setDefault(0);
         c->setParent(*lensGroup);
     }
     {
         OFX::ChoiceParamDescriptor* c = p_Desc.defineChoiceParam(kParamQuality);
-        c->setLabels("Quality", "Quality", "Quality");
-        c->setHint("Render quality preset. Low=Bilinear; Medium=Bicubic; High=Lanczos4 + 2x; Best=Lanczos4 + 4x.");
-        c->appendOption("Low");     // 0  Bilinear, off
-        c->appendOption("Medium");  // 1  Bicubic, off
-        c->appendOption("High");    // 2  Lanczos4, 2x
-        c->appendOption("Best");    // 3  Lanczos4, 4x
+        c->setLabels(T("Quality", "质量"), T("Quality", "质量"), T("Quality", "质量"));
+        c->setHint(T("Render quality preset. Low=Bilinear; Medium=Bicubic; High=Lanczos4 + 2x; Best=Lanczos4 + 4x.", "渲染质量预设。低=双线性；中=双三次；高=Lanczos4+2x；最佳=Lanczos4+4x。"));
+        c->appendOption(T("Low", "低"));     // 0  Bilinear, off
+        c->appendOption(T("Medium", "中"));  // 1  Bicubic, off
+        c->appendOption(T("High", "高"));    // 2  Lanczos4, 2x
+        c->appendOption(T("Best", "最佳"));    // 3  Lanczos4, 4x
         c->setDefault(2);
         c->setParent(*lensGroup);
     }
@@ -850,52 +870,52 @@ void GenFisheyeFactory::describeInContext(OFX::ImageEffectDescriptor& p_Desc, OF
     // ---- Group: FX (optical effects) ----
     {
         OFX::DoubleParamDescriptor* p = p_Desc.defineDoubleParam(kParamChromaticAberration);
-        p->setLabels("Chromatic Aberration", "Chromatic Aberration", "Chromatic Aberration");
-        p->setHint("Lateral colour fringing, zero at centre and increasing toward the rim.");
+        p->setLabels(T("Chromatic Aberration", "色散"), T("Chromatic Aberration", "色散"), T("Chromatic Aberration", "色散"));
+        p->setHint(T("Lateral colour fringing, zero at centre and increasing toward the rim.", "横向色散色边，中心为零、球边最强。"));
         p->setDefault(0.15); p->setRange(0.0, 1.0); p->setDisplayRange(0.0, 1.0); p->setIncrement(0.01);
         p->setParent(*fxGroup);
     }
     {
         OFX::ChoiceParamDescriptor* c = p_Desc.defineChoiceParam(kParamCAMode);
-        c->setLabels("CA Mode", "CA Mode", "CA Mode");
-        c->setHint("Chromatic aberration model. Simple = R/B split; Spectral = smooth rainbow.");
-        c->appendOption("Simple");   // 0
-        c->appendOption("Spectral"); // 1
+        c->setLabels(T("CA Mode", "色散模式"), T("CA Mode", "色散模式"), T("CA Mode", "色散模式"));
+        c->setHint(T("Chromatic aberration model. Simple = R/B split; Spectral = smooth rainbow.", "色散模型。简单=红/蓝分离；光谱=平滑 9 波长彩虹。"));
+        c->appendOption(T("Simple", "简单"));   // 0
+        c->appendOption(T("Spectral", "光谱")); // 1
         c->setDefault(1);
         c->setParent(*fxGroup);
     }
     {
         OFX::DoubleParamDescriptor* p = p_Desc.defineDoubleParam(kParamEdgeBlur);
-        p->setLabels("Edge Blur", "Edge Blur", "Edge Blur");
-        p->setHint("Resolution falloff toward the rim (radial blur), zero at centre. Higher = softer rim.");
+        p->setLabels(T("Edge Blur", "边缘模糊"), T("Edge Blur", "边缘模糊"), T("Edge Blur", "边缘模糊"));
+        p->setHint(T("Resolution falloff toward the rim (radial blur), zero at centre. Higher = softer rim.", "朝球边的分辨率衰减（无色，17-tap 高斯盘）。最大约短边 3%。"));
         p->setDefault(0.10); p->setRange(0.0, 3.0); p->setDisplayRange(0.0, 3.0); p->setIncrement(0.01);
         p->setParent(*fxGroup);
     }
     {
         OFX::DoubleParamDescriptor* p = p_Desc.defineDoubleParam(kParamVignette);
-        p->setLabels("Vignette", "Vignette", "Vignette");
-        p->setHint("Radial darkening toward the rim.");
+        p->setLabels(T("Vignette", "暗角"), T("Vignette", "暗角"), T("Vignette", "暗角"));
+        p->setHint(T("Radial darkening toward the rim.", "朝球边的径向压暗。"));
         p->setDefault(0.20); p->setRange(0.0, 1.0); p->setDisplayRange(0.0, 1.0); p->setIncrement(0.01);
         p->setParent(*fxGroup);
     }
     {
         OFX::DoubleParamDescriptor* p = p_Desc.defineDoubleParam(kParamHaloStrength);
-        p->setLabels("Halo Strength", "Halo Strength", "Halo Strength");
-        p->setHint("Brightness of the spectral rim halo. 0 disables the halo passes.");
+        p->setLabels(T("Halo Strength", "光晕强度"), T("Halo Strength", "光晕强度"), T("Halo Strength", "光晕强度"));
+        p->setHint(T("Brightness of the spectral rim halo. 0 disables the halo passes.", "光谱球边光晕的亮度。0 关闭光晕。"));
         p->setDefault(0.5); p->setRange(0.0, 2.0); p->setDisplayRange(0.0, 2.0); p->setIncrement(0.01);
         p->setParent(*fxGroup);
     }
     {
         OFX::DoubleParamDescriptor* p = p_Desc.defineDoubleParam(kParamHaloThreshold);
-        p->setLabels("Halo Threshold", "Halo Threshold", "Halo Threshold");
-        p->setHint("Brightness above which rim content blooms into the halo.");
+        p->setLabels(T("Halo Threshold", "光晕阈值"), T("Halo Threshold", "光晕阈值"), T("Halo Threshold", "光晕阈值"));
+        p->setHint(T("Brightness above which rim content blooms into the halo.", "高于此亮度的球边内容产生光晕。"));
         p->setDefault(0.75); p->setRange(0.0, 1.0); p->setDisplayRange(0.0, 1.0); p->setIncrement(0.01);
         p->setParent(*fxGroup);
     }
     {
         OFX::DoubleParamDescriptor* p = p_Desc.defineDoubleParam(kParamHaloSpectral);
-        p->setLabels("Halo Spectral", "Halo Spectral", "Halo Spectral");
-        p->setHint("Rainbow colour separation of the halo. 0 = white halo.");
+        p->setLabels(T("Halo Spectral", "光晕色散"), T("Halo Spectral", "光晕色散"), T("Halo Spectral", "光晕色散"));
+        p->setHint(T("Rainbow colour separation of the halo. 0 = white halo.", "光晕的彩虹色分离（0=白）。在模糊之后上色以保持可见。"));
         p->setDefault(0.5); p->setRange(0.0, 1.0); p->setDisplayRange(0.0, 1.0); p->setIncrement(0.01);
         p->setParent(*fxGroup);
     }
