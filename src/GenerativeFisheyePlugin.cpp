@@ -455,9 +455,10 @@ void GenFisheyeProcessor::cpuOptics(int W, int H, const float* base, float* out)
                 gg = gauss_disk(base, W, H, fx,             fy,             1, blurPx);
                 bb = gauss_disk(base, W, H, fx - caPx*cosp, fy - caPx*sinp, 2, blurPx);
             } else {
-                // Spectral: 9 wavelength taps along the radius; edge blur widens the spread.
+                // Spectral: 9 wavelength taps along the radius. Chromatic spread comes
+                // from CA only; edge blur is applied achromatically per tap (gauss_disk).
                 const int N = 9;
-                float spread = caPx + blurPx;
+                float spread = caPx;
                 float sR=0.f,sG=0.f,sB=0.f,swR=0.f,swG=0.f,swB=0.f;
                 for (int i=0;i<N;++i){
                     float s = (float)i/(float)(N-1);
@@ -466,9 +467,9 @@ void GenFisheyeProcessor::cpuOptics(int W, int H, const float* base, float* out)
                     float wG = 1.0f-3.0f*fabsf(s-0.5f); if(wG<0.f)wG=0.f;
                     float wB = 1.0f-3.0f*fabsf(s-0.0f); if(wB<0.f)wB=0.f;
                     float sx2=fx+off*cosp, sy2=fy+off*sinp;
-                    sR+=wR*sample_channel(base,W,H,sx2,sy2,0,0); swR+=wR;
-                    sG+=wG*sample_channel(base,W,H,sx2,sy2,1,0); swG+=wG;
-                    sB+=wB*sample_channel(base,W,H,sx2,sy2,2,0); swB+=wB;
+                    sR+=wR*gauss_disk(base,W,H,sx2,sy2,0,blurPx); swR+=wR;
+                    sG+=wG*gauss_disk(base,W,H,sx2,sy2,1,blurPx); swG+=wG;
+                    sB+=wB*gauss_disk(base,W,H,sx2,sy2,2,blurPx); swB+=wB;
                 }
                 rr=(swR>1e-6f)?sR/swR:0.f; gg=(swG>1e-6f)?sG/swG:0.f; bb=(swB>1e-6f)?sB/swB:0.f;
             }
@@ -733,8 +734,14 @@ void GenFisheyeFactory::describeInContext(OFX::ImageEffectDescriptor& p_Desc, OF
     dstClip->addSupportedComponent(OFX::ePixelComponentRGBA);
     dstClip->setSupportsTiles(false);
 
-    // ---- Page: Lens (projection + render quality) ----
-    OFX::PageParamDescriptor* lensPage = p_Desc.definePageParam("Lens");
+    // ---- Groups (Resolve renders GroupParam as collapsible sections; it
+    //      ignores PageParam, so we use groups instead of pages) ----
+    OFX::GroupParamDescriptor* lensGroup = p_Desc.defineGroupParam("Lens");
+    lensGroup->setLabels("Lens", "Lens", "Lens");
+    OFX::GroupParamDescriptor* fxGroup = p_Desc.defineGroupParam("FX");
+    fxGroup->setLabels("FX", "FX", "FX");
+
+    // ---- Group: Lens (projection + render quality) ----
     {
         OFX::ChoiceParamDescriptor* c = p_Desc.defineChoiceParam(kParamSourceLens);
         c->setLabels("Source Lens", "Source Lens", "Source Lens");
@@ -745,7 +752,7 @@ void GenFisheyeFactory::describeInContext(OFX::ImageEffectDescriptor& p_Desc, OF
         c->appendOption("iPhone Main / FF 24mm (84 deg)"); // 3
         c->appendOption("Custom");                          // 4
         c->setDefault(0);
-        lensPage->addChild(*c);
+        c->setParent(*lensGroup);
     }
     {
         OFX::DoubleParamDescriptor* p = p_Desc.defineDoubleParam(kParamCustomSourceFOV);
@@ -755,14 +762,14 @@ void GenFisheyeFactory::describeInContext(OFX::ImageEffectDescriptor& p_Desc, OF
         p->setRange(60.0, 180.0);
         p->setDisplayRange(60.0, 180.0);
         p->setIncrement(1.0);
-        lensPage->addChild(*p);
+        p->setParent(*lensGroup);
     }
     {
         OFX::BooleanParamDescriptor* p = p_Desc.defineBooleanParam(kParamFovLink);
         p->setLabels("Link Output to Source FOV", "Link Output to Source FOV", "Link Output to Source FOV");
         p->setHint("On: the circle shows exactly the source field of view (fills the circle, no synthetic ring). Off: set Output FOV independently to push toward a wider fisheye with a synthetic outer ring.");
         p->setDefault(true);
-        lensPage->addChild(*p);
+        p->setParent(*lensGroup);
     }
     {
         OFX::DoubleParamDescriptor* p = p_Desc.defineDoubleParam(kParamOutputFOV);
@@ -772,7 +779,7 @@ void GenFisheyeFactory::describeInContext(OFX::ImageEffectDescriptor& p_Desc, OF
         p->setRange(60.0, 180.0);
         p->setDisplayRange(60.0, 180.0);
         p->setIncrement(1.0);
-        lensPage->addChild(*p);
+        p->setParent(*lensGroup);
     }
     {
         OFX::DoubleParamDescriptor* p = p_Desc.defineDoubleParam(kParamCircleScale);
@@ -782,7 +789,7 @@ void GenFisheyeFactory::describeInContext(OFX::ImageEffectDescriptor& p_Desc, OF
         p->setRange(0.3, 1.5);
         p->setDisplayRange(0.3, 1.5);
         p->setIncrement(0.01);
-        lensPage->addChild(*p);
+        p->setParent(*lensGroup);
     }
     {
         OFX::DoubleParamDescriptor* p = p_Desc.defineDoubleParam(kParamCircleEdgeSoft);
@@ -792,7 +799,7 @@ void GenFisheyeFactory::describeInContext(OFX::ImageEffectDescriptor& p_Desc, OF
         p->setRange(0.0, 0.05);
         p->setDisplayRange(0.0, 0.05);
         p->setIncrement(0.001);
-        lensPage->addChild(*p);
+        p->setParent(*lensGroup);
     }
     {
         OFX::ChoiceParamDescriptor* c = p_Desc.defineChoiceParam(kParamSamplingMode);
@@ -802,7 +809,7 @@ void GenFisheyeFactory::describeInContext(OFX::ImageEffectDescriptor& p_Desc, OF
         c->appendOption("Bicubic");  // 1
         c->appendOption("Lanczos4"); // 2
         c->setDefault(2);
-        lensPage->addChild(*c);
+        c->setParent(*lensGroup);
     }
     {
         OFX::ChoiceParamDescriptor* c = p_Desc.defineChoiceParam(kParamSuperSample);
@@ -812,17 +819,16 @@ void GenFisheyeFactory::describeInContext(OFX::ImageEffectDescriptor& p_Desc, OF
         c->appendOption("2x");  // 1
         c->appendOption("4x");  // 2
         c->setDefault(1);       // 2x
-        lensPage->addChild(*c);
+        c->setParent(*lensGroup);
     }
 
-    // ---- Page: FX (optical effects) ----
-    OFX::PageParamDescriptor* fxPage = p_Desc.definePageParam("FX");
+    // ---- Group: FX (optical effects) ----
     {
         OFX::DoubleParamDescriptor* p = p_Desc.defineDoubleParam(kParamChromaticAberration);
         p->setLabels("Chromatic Aberration", "Chromatic Aberration", "Chromatic Aberration");
         p->setHint("Lateral colour fringing, zero at centre and increasing toward the rim.");
         p->setDefault(0.15); p->setRange(0.0, 1.0); p->setDisplayRange(0.0, 1.0); p->setIncrement(0.01);
-        fxPage->addChild(*p);
+        p->setParent(*fxGroup);
     }
     {
         OFX::ChoiceParamDescriptor* c = p_Desc.defineChoiceParam(kParamCAMode);
@@ -831,42 +837,42 @@ void GenFisheyeFactory::describeInContext(OFX::ImageEffectDescriptor& p_Desc, OF
         c->appendOption("Simple");   // 0
         c->appendOption("Spectral"); // 1
         c->setDefault(1);
-        fxPage->addChild(*c);
+        c->setParent(*fxGroup);
     }
     {
         OFX::DoubleParamDescriptor* p = p_Desc.defineDoubleParam(kParamEdgeBlur);
         p->setLabels("Edge Blur", "Edge Blur", "Edge Blur");
         p->setHint("Resolution falloff toward the rim (radial blur), zero at centre. Higher = softer rim.");
         p->setDefault(0.10); p->setRange(0.0, 3.0); p->setDisplayRange(0.0, 3.0); p->setIncrement(0.01);
-        fxPage->addChild(*p);
+        p->setParent(*fxGroup);
     }
     {
         OFX::DoubleParamDescriptor* p = p_Desc.defineDoubleParam(kParamVignette);
         p->setLabels("Vignette", "Vignette", "Vignette");
         p->setHint("Radial darkening toward the rim.");
         p->setDefault(0.20); p->setRange(0.0, 1.0); p->setDisplayRange(0.0, 1.0); p->setIncrement(0.01);
-        fxPage->addChild(*p);
+        p->setParent(*fxGroup);
     }
     {
         OFX::DoubleParamDescriptor* p = p_Desc.defineDoubleParam(kParamHaloStrength);
         p->setLabels("Halo Strength", "Halo Strength", "Halo Strength");
         p->setHint("Brightness of the spectral rim halo. 0 disables the halo passes.");
         p->setDefault(0.5); p->setRange(0.0, 2.0); p->setDisplayRange(0.0, 2.0); p->setIncrement(0.01);
-        fxPage->addChild(*p);
+        p->setParent(*fxGroup);
     }
     {
         OFX::DoubleParamDescriptor* p = p_Desc.defineDoubleParam(kParamHaloThreshold);
         p->setLabels("Halo Threshold", "Halo Threshold", "Halo Threshold");
         p->setHint("Brightness above which rim content blooms into the halo.");
         p->setDefault(0.75); p->setRange(0.0, 1.0); p->setDisplayRange(0.0, 1.0); p->setIncrement(0.01);
-        fxPage->addChild(*p);
+        p->setParent(*fxGroup);
     }
     {
         OFX::DoubleParamDescriptor* p = p_Desc.defineDoubleParam(kParamHaloSpectral);
         p->setLabels("Halo Spectral", "Halo Spectral", "Halo Spectral");
         p->setHint("Rainbow colour separation of the halo. 0 = white halo.");
         p->setDefault(0.5); p->setRange(0.0, 1.0); p->setDisplayRange(0.0, 1.0); p->setIncrement(0.01);
-        fxPage->addChild(*p);
+        p->setParent(*fxGroup);
     }
 }
 

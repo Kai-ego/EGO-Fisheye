@@ -304,9 +304,10 @@ __kernel void GenFisheyeOpticsKernel(
         gg = gauss_disk(base,W,H, fx,           fy,           1, blurPx);
         bb = gauss_disk(base,W,H, fx-caPx*cosp, fy-caPx*sinp, 2, blurPx);
     } else {
-        // Spectral: 9 wavelength taps along the radius; edge blur widens the spread.
+        // Spectral: 9 wavelength taps along the radius. Chromatic spread comes
+        // from CA only; edge blur is applied achromatically per tap (gauss_disk).
         const int N = 9;
-        float spread = caPx + blurPx;
+        float spread = caPx;
         float sR=0.f,sG=0.f,sB=0.f,swR=0.f,swG=0.f,swB=0.f;
         for (int i=0;i<N;++i){
             float s = (float)i/(float)(N-1);
@@ -315,9 +316,9 @@ __kernel void GenFisheyeOpticsKernel(
             float wG = 1.0f-3.0f*fabs(s-0.5f); if(wG<0.f)wG=0.f;
             float wB = 1.0f-3.0f*fabs(s-0.0f); if(wB<0.f)wB=0.f;
             float sx2=fx+off*cosp, sy2=fy+off*sinp;
-            sR+=wR*sample_channel(base,W,H,sx2,sy2,0,0); swR+=wR;
-            sG+=wG*sample_channel(base,W,H,sx2,sy2,1,0); swG+=wG;
-            sB+=wB*sample_channel(base,W,H,sx2,sy2,2,0); swB+=wB;
+            sR+=wR*gauss_disk(base,W,H,sx2,sy2,0,blurPx); swR+=wR;
+            sG+=wG*gauss_disk(base,W,H,sx2,sy2,1,blurPx); swG+=wG;
+            sB+=wB*gauss_disk(base,W,H,sx2,sy2,2,blurPx); swB+=wB;
         }
         rr=(swR>1e-6f)?sR/swR:0.f; gg=(swG>1e-6f)?sG/swG:0.f; bb=(swB>1e-6f)?sB/swB:0.f;
     }
