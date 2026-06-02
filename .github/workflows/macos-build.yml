@@ -1,0 +1,42 @@
+name: macOS build
+
+on:
+  push:
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: macos-14
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Build (make)
+        run: make
+
+      - name: Ad-hoc codesign
+        run: codesign --force --deep -s - EgoFX.Fisheye.ofx.bundle
+
+      - name: Verify universal binary
+        run: |
+          BIN=EgoFX.Fisheye.ofx.bundle/Contents/MacOS/EgoFX.Fisheye.ofx
+          file "$BIN"
+          lipo -archs "$BIN"
+          lipo -archs "$BIN" | grep -q arm64
+          lipo -archs "$BIN" | grep -q x86_64
+          echo "Universal binary OK (arm64 + x86_64)."
+
+      - name: Assemble package
+        run: |
+          PKG=EGO_Fisheye_1.0_macOS
+          mkdir -p "$PKG"
+          cp -R EgoFX.Fisheye.ofx.bundle "$PKG/"
+          cp publish/mac/install.command "$PKG/"
+          cp publish/mac/uninstall.command "$PKG/"
+          cp "publish/mac/READ ME.txt" "$PKG/"
+          chmod +x "$PKG/install.command" "$PKG/uninstall.command"
+          zip -r "$PKG.zip" "$PKG"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: EGO_Fisheye_macOS
+          path: EGO_Fisheye_1.0_macOS.zip

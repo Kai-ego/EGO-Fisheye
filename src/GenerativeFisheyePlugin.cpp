@@ -12,8 +12,12 @@
 #include "ofxsLog.h"
 #include "kernels/shared_math.h"
 
+#ifdef __APPLE__
+#include <OpenCL/cl.h>
+#else
 #include <CL/cl.h>
 #include <cuda_runtime.h>
+#endif
 
 #ifdef _WIN32
 #include <windows.h>
@@ -111,15 +115,7 @@ static float presetFovDeg(int lensIdx, float customFov) {
     return customFov;
 }
 
-extern "C" void RunGenFisheyeKernel(
-    void* p_Stream, int W, int H,
-    float sourceFovDeg, float outputFovDeg, float circleScale,
-    float circleEdgeSoftness, int ringStyle, float ringFalloff,
-    int samplingMode, int superSample,
-    float vignette,
-    float par,
-    const float* input, float* output);
-
+// ---- OpenCL backend (all platforms) ----
 extern "C" void RunGenFisheyeKernel_CL(
     void* p_CmdQ, int W, int H,
     float sourceFovDeg, float outputFovDeg, float circleScale,
@@ -128,27 +124,9 @@ extern "C" void RunGenFisheyeKernel_CL(
     float vignette,
     float par,
     const float* input, float* output);
-
-// Optics post pass
-extern "C" void RunGenFisheyeOptics(
-    void* p_Stream, int W, int H, float caAmount, int caMode, float edgeBlur,
-    float circleScale, float par, const float* base, float* out);
 extern "C" void RunGenFisheyeOptics_CL(
     void* p_CmdQ, int W, int H, float caAmount, int caMode, float edgeBlur,
     float circleScale, float par, const float* base, float* out);
-
-// Halo multi-pass (CUDA)
-extern "C" void RunGenFisheyeHaloExtract(
-    void* p_Stream, int W, int H, float threshold,
-    float circleScale, float par, const float* base, float* halo_src);
-extern "C" void RunGenFisheyeHaloBlurH(
-    void* p_Stream, int W, int H, float radius, const float* in, float* out);
-extern "C" void RunGenFisheyeHaloBlurVComposite(
-    void* p_Stream, int W, int H, float radius, float strength,
-    float spectral, float circleScale, float par,
-    const float* halo_h, const float* base, float* out);
-
-// Halo multi-pass (OpenCL)
 extern "C" void RunGenFisheyeHaloExtract_CL(
     void* p_CmdQ, int W, int H, float threshold,
     float circleScale, float par, const float* base, float* halo_src);
@@ -158,6 +136,56 @@ extern "C" void RunGenFisheyeHaloBlurVComposite_CL(
     void* p_CmdQ, int W, int H, float radius, float strength,
     float spectral, float circleScale, float par,
     const float* halo_h, const float* base, float* out);
+
+#ifndef __APPLE__
+// ---- CUDA backend (Windows/Linux) ----
+extern "C" void RunGenFisheyeKernel(
+    void* p_Stream, int W, int H,
+    float sourceFovDeg, float outputFovDeg, float circleScale,
+    float circleEdgeSoftness, int ringStyle, float ringFalloff,
+    int samplingMode, int superSample,
+    float vignette,
+    float par,
+    const float* input, float* output);
+extern "C" void RunGenFisheyeOptics(
+    void* p_Stream, int W, int H, float caAmount, int caMode, float edgeBlur,
+    float circleScale, float par, const float* base, float* out);
+extern "C" void RunGenFisheyeHaloExtract(
+    void* p_Stream, int W, int H, float threshold,
+    float circleScale, float par, const float* base, float* halo_src);
+extern "C" void RunGenFisheyeHaloBlurH(
+    void* p_Stream, int W, int H, float radius, const float* in, float* out);
+extern "C" void RunGenFisheyeHaloBlurVComposite(
+    void* p_Stream, int W, int H, float radius, float strength,
+    float spectral, float circleScale, float par,
+    const float* halo_h, const float* base, float* out);
+#endif // !__APPLE__
+
+#ifdef __APPLE__
+// ---- Metal backend (macOS) ----
+extern "C" void RunGenFisheyeKernel_MT(
+    void* p_CmdQ, int W, int H,
+    float sourceFovDeg, float outputFovDeg, float circleScale,
+    float circleEdgeSoftness, int ringStyle, float ringFalloff,
+    int samplingMode, int superSample,
+    float vignette,
+    float par,
+    const float* input, float* output);
+extern "C" void RunGenFisheyeOptics_MT(
+    void* p_CmdQ, int W, int H, float caAmount, int caMode, float edgeBlur,
+    float circleScale, float par, const float* base, float* out);
+extern "C" void RunGenFisheyeHaloExtract_MT(
+    void* p_CmdQ, int W, int H, float threshold,
+    float circleScale, float par, const float* base, float* halo_src);
+extern "C" void RunGenFisheyeHaloBlurH_MT(
+    void* p_CmdQ, int W, int H, float radius, const float* in, float* out);
+extern "C" void RunGenFisheyeHaloBlurVComposite_MT(
+    void* p_CmdQ, int W, int H, float radius, float strength,
+    float spectral, float circleScale, float par,
+    const float* halo_h, const float* base, float* out);
+extern "C" void* DLF_MetalNewBuffer(void* p_CmdQ, size_t bytes);
+extern "C" void  DLF_MetalReleaseBuffer(void* buf);
+#endif // __APPLE__
 
 ////////////////////////////////////////////////////////////////////////////////
 // Processor
@@ -172,8 +200,13 @@ public:
           _ca(0.15f), _caMode(1), _edgeBlur(0.10f), _vig(0.20f),
           _haloStr(0.5f), _haloThr(0.75f), _haloSpec(0.5f) {}
 
+#ifndef __APPLE__
     virtual void processImagesCUDA() override;
+#endif
     virtual void processImagesOpenCL() override;
+#ifdef __APPLE__
+    virtual void processImagesMetal() override;
+#endif
     virtual void multiThreadProcessImages(OfxRectI p_ProcWindow) override;
 
     void setSrcImg(OFX::Image* p_SrcImg) { _srcImg = p_SrcImg; }
@@ -208,6 +241,7 @@ private:
     float _haloStr, _haloThr, _haloSpec;
 };
 
+#ifndef __APPLE__
 void GenFisheyeProcessor::processImagesCUDA() {
     OfxRectI bounds = _srcImg->getBounds();
     const int W = bounds.x2 - bounds.x1;
@@ -272,6 +306,7 @@ void GenFisheyeProcessor::processImagesCUDA() {
     cudaFree(halo_a);
     cudaFree(halo_b);
 }
+#endif // !__APPLE__ (CUDA)
 
 void GenFisheyeProcessor::processImagesOpenCL() {
     OfxRectI bounds = _srcImg->getBounds();
@@ -334,6 +369,66 @@ void GenFisheyeProcessor::processImagesOpenCL() {
     clReleaseMemObject(halo_a);
     clReleaseMemObject(halo_b);
 }
+
+#ifdef __APPLE__
+void GenFisheyeProcessor::processImagesMetal() {
+    OfxRectI bounds = _srcImg->getBounds();
+    const int W = bounds.x2 - bounds.x1;
+    const int H = bounds.y2 - bounds.y1;
+    const size_t totalPixels = (size_t)W * (size_t)H;
+    const float* in  = static_cast<const float*>(_srcImg->getPixelData());
+    float*       out = static_cast<float*>(_dstImg->getPixelData());
+
+    const bool needOptics = (_ca > 0.0f || _edgeBlur > 0.0f);
+    const bool needHalo   = (_haloStr > 0.0f);
+    const size_t bytes = totalPixels * 4 * sizeof(float);
+
+    if (!needOptics && !needHalo) {
+        RunGenFisheyeKernel_MT(_pMetalCmdQ, W, H, _fov, _ofov, _cscale, _cedge,
+                               _ringStyle, _falloff, _samplingMode, _superSample,
+                               _vig, _par, in, out);
+        return;
+    }
+
+    if (needOptics && !needHalo) {
+        float* base = (float*)DLF_MetalNewBuffer(_pMetalCmdQ, bytes);
+        RunGenFisheyeKernel_MT(_pMetalCmdQ, W, H, _fov, _ofov, _cscale, _cedge,
+                               _ringStyle, _falloff, _samplingMode, _superSample,
+                               _vig, _par, in, base);
+        RunGenFisheyeOptics_MT(_pMetalCmdQ, W, H, _ca, _caMode, _edgeBlur, _cscale, _par, base, out);
+        DLF_MetalReleaseBuffer(base);
+        return;
+    }
+
+    // Halo on (optics optional).
+    float* base   = (float*)DLF_MetalNewBuffer(_pMetalCmdQ, bytes);
+    float* optBuf = nullptr;
+    float* halo_a = (float*)DLF_MetalNewBuffer(_pMetalCmdQ, bytes);
+    float* halo_b = (float*)DLF_MetalNewBuffer(_pMetalCmdQ, bytes);
+
+    RunGenFisheyeKernel_MT(_pMetalCmdQ, W, H, _fov, _ofov, _cscale, _cedge,
+                           _ringStyle, _falloff, _samplingMode, _superSample,
+                           _vig, _par, in, base);
+
+    float* cur = base;
+    if (needOptics) {
+        optBuf = (float*)DLF_MetalNewBuffer(_pMetalCmdQ, bytes);
+        RunGenFisheyeOptics_MT(_pMetalCmdQ, W, H, _ca, _caMode, _edgeBlur, _cscale, _par, base, optBuf);
+        cur = optBuf;
+    }
+
+    const float radiusPx = 0.011f * fminf((float)W, (float)H);
+    RunGenFisheyeHaloExtract_MT(_pMetalCmdQ, W, H, _haloThr, _cscale, _par, cur, halo_a);
+    RunGenFisheyeHaloBlurH_MT(_pMetalCmdQ, W, H, radiusPx, halo_a, halo_b);
+    RunGenFisheyeHaloBlurVComposite_MT(_pMetalCmdQ, W, H, radiusPx, _haloStr,
+                                       _haloSpec, _cscale, _par, halo_b, cur, out);
+
+    DLF_MetalReleaseBuffer(base);
+    if (optBuf) DLF_MetalReleaseBuffer(optBuf);
+    DLF_MetalReleaseBuffer(halo_a);
+    DLF_MetalReleaseBuffer(halo_b);
+}
+#endif // __APPLE__
 
 void GenFisheyeProcessor::multiThreadProcessImages(OfxRectI win) {
     OfxRectI bounds = _srcImg->getBounds();
@@ -710,6 +805,8 @@ void GenFisheyePlugin::changedParam(const OFX::InstanceChangedArgs& p_Args, cons
     } else if (p_ParamName == kParamHomepage) {
 #ifdef _WIN32
         ShellExecuteA(NULL, "open", kHomepageURL, NULL, NULL, SW_SHOWNORMAL);
+#elif defined(__APPLE__)
+        system("open \"" kHomepageURL "\"");
 #endif
     }
 }
@@ -809,7 +906,9 @@ void GenFisheyeFactory::describe(OFX::ImageEffectDescriptor& p_Desc) {
     p_Desc.setSupportsMultipleClipDepths(false);
     p_Desc.setRenderThreadSafety(OFX::eRenderFullySafe);
     p_Desc.setSupportsOpenCLRender(true);
-#ifndef __APPLE__
+#ifdef __APPLE__
+    p_Desc.setSupportsMetalRender(true);
+#else
     p_Desc.setSupportsCudaRender(true);
     p_Desc.setSupportsCudaStream(true);
 #endif

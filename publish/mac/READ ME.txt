@@ -1,0 +1,25 @@
+EGO Fisheye - macOS (v1.0)
+
+REQUIRES: DaVinci Resolve STUDIO (third-party OFX plugins do not load in the free version).
+
+INSTALL
+1. Quit DaVinci Resolve completely.
+2. Double-click "install.command". (If macOS blocks it: right-click > Open, or
+   System Settings > Privacy & Security > Open Anyway.) Enter your password when asked.
+3. Launch Resolve. The effect is under Effects > EgoFX > EGO Fisheye > Fisheye.
+
+UNINSTALL: quit Resolve, double-click "uninstall.command".
+
+---
+
+EGO Fisheye - macOS 版 (v1.0)
+
+需要: DaVinci Resolve Studio (免费版不加载第三方 OFX 插件)。
+
+安装
+1. 完全退出 DaVinci Resolve。
+2. 双击 “install.command”。(若被 macOS 拦截: 右键 > 打开, 或在 系统设置 >
+   隐私与安全性 里点 “仍要打开”。) 按提示输入开机密码。
+3. 打开 Resolve, 效果在 特效 > EgoFX > EGO Fisheye > Fisheye。
+
+卸载: 退出 Resolve, 双击 “uninstall.command”。
