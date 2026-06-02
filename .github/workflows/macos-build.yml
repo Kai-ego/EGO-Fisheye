@@ -25,6 +25,14 @@ jobs:
           lipo -archs "$BIN" | grep -q x86_64
           echo "Universal binary OK (arm64 + x86_64)."
 
+      - name: Verify OFX entry points exported
+        run: |
+          BIN=EgoFX.Fisheye.ofx.bundle/Contents/MacOS/EgoFX.Fisheye.ofx
+          echo "Exported Ofx* symbols:"; nm -gU "$BIN" | grep -i "Ofx" || true
+          nm -gU "$BIN" | grep -q "OfxGetNumberOfPlugins" || { echo "ERROR: OfxGetNumberOfPlugins not exported (the host will fail to load the plugin)"; exit 1; }
+          nm -gU "$BIN" | grep -q "OfxGetPlugin"          || { echo "ERROR: OfxGetPlugin not exported"; exit 1; }
+          echo "OFX entry points exported OK."
+
       - name: Assemble package
         run: |
           PKG=EGO_Fisheye_1.0_macOS
