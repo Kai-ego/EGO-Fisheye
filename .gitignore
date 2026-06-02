@@ -36,3 +36,6 @@ bug_imgs/
 
 # Release artifact zip (regenerable; the installer scripts under publish/ ARE tracked)
 publish/*.zip
+
+# Downloaded CI build products (the macOS bundle from GitHub Actions)
+publish/mac_build*/
