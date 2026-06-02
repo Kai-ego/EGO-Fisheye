@@ -18,6 +18,7 @@
 #ifdef _WIN32
 #include <windows.h>
 #include <share.h>   // _SH_DENYNO
+#include <shellapi.h>   // ShellExecuteA (homepage button)
 #endif
 
 // Read DaVinci Resolve's UI language from its own log: the last
@@ -69,8 +70,8 @@ static bool isZh() {
 }
 static const char* T(const char* en, const char* zh) { return isZh() ? zh : en; }
 
-#define kPluginName        "egotv.Fisheye"
-#define kPluginGrouping    "egotv"
+#define kPluginName        "Fisheye"
+#define kPluginGrouping    "EGO Fisheye"
 #define kPluginDescription "Reproject wide footage into a 180-degree circular fisheye, synthesising the peripheral ring (radial mirror + falloff)."
 #define kPluginIdentifier  "com.egotv.fisheye"
 #define kPluginVersionMajor 2
@@ -91,6 +92,10 @@ static const char* T(const char* en, const char* zh) { return isZh() ? zh : en; 
 #define kParamHaloStrength    "haloStrength"
 #define kParamHaloThreshold   "haloThreshold"
 #define kParamHaloSpectral    "haloSpectral"
+#define kParamHomepage        "homepage"
+// Homepage opened by the button. Temporary Bilibili page; swap this one line when
+// the linktree-style site is up.
+#define kHomepageURL          "https://space.bilibili.com/697793"
 
 // Preset diagonal FOV (degrees), FOV descending. Full-frame diag 43.27mm.
 // 0=FF10mm 1=FF12mm 2=iPhone UltraWide 3=FF16 4=FF18 5=FF20 6=iPhoneMain/FF24 7=FF28 8=Custom.
@@ -256,7 +261,7 @@ void GenFisheyeProcessor::processImagesCUDA() {
         cur = optBuf;
     }
 
-    const float radiusPx = 0.045f * fminf((float)W, (float)H);
+    const float radiusPx = 0.011f * fminf((float)W, (float)H);
     RunGenFisheyeHaloExtract(_pCudaStream, W, H, _haloThr, _cscale, _par, cur, halo_a);
     RunGenFisheyeHaloBlurH(_pCudaStream, W, H, radiusPx, halo_a, halo_b);
     RunGenFisheyeHaloBlurVComposite(_pCudaStream, W, H, radiusPx, _haloStr,
@@ -318,7 +323,7 @@ void GenFisheyeProcessor::processImagesOpenCL() {
         cur = optBuf;
     }
 
-    const float radiusPx = 0.045f * fminf((float)W, (float)H);
+    const float radiusPx = 0.011f * fminf((float)W, (float)H);
     RunGenFisheyeHaloExtract_CL(_pOpenCLCmdQ, W, H, _haloThr, _cscale, _par, (float*)cur, (float*)halo_a);
     RunGenFisheyeHaloBlurH_CL(_pOpenCLCmdQ, W, H, radiusPx, (float*)halo_a, (float*)halo_b);
     RunGenFisheyeHaloBlurVComposite_CL(_pOpenCLCmdQ, W, H, radiusPx, _haloStr,
@@ -382,7 +387,7 @@ void GenFisheyeProcessor::multiThreadProcessImages(OfxRectI win) {
         cur = optBuf.data();
     }
 
-    const float radiusPx = 0.045f * fminf((float)W, (float)H);
+    const float radiusPx = 0.011f * fminf((float)W, (float)H);
     cpuHaloExtract(W, H, cur, halo_a.data());
     cpuHaloBlurH(W, H, radiusPx, halo_a.data(), halo_b.data());
     cpuHaloBlurVComposite(win, W, H, radiusPx, halo_b.data(), cur);
@@ -542,6 +547,12 @@ void GenFisheyeProcessor::cpuOptics(int W, int H, const float* base, float* out)
                 rr=(swR>1e-6f)?sR/swR:0.f; gg=(swG>1e-6f)?sG/swG:0.f; bb=(swB>1e-6f)?sB/swB:0.f;
             }
             float aa = sample_channel(base, W, H, fx, fy, 3, 0);
+            // Premult-clean coverage gate: zero rgb outside the circle (aa==0) -> no
+            // rgb-without-alpha -> no 0/0 NaN under HDR/CM unpremult, and no leaked
+            // content (incl. negative HDR values). Inside (aa>0) rgb passes through
+            // UNCLAMPED so HDR highlights >1 are preserved.
+            float gate = (aa > 0.0f) ? 1.0f : 0.0f;
+            rr *= gate; gg *= gate; bb *= gate;
             int o = (y*W + x)*4;
             out[o]=rr; out[o+1]=gg; out[o+2]=bb; out[o+3]=aa;
         }
@@ -622,13 +633,14 @@ void GenFisheyeProcessor::cpuHaloBlurVComposite(OfxRectI win, int W, int H, floa
             }
             float iw = (wsum>1e-6f)?1.0f/wsum:0.0f;
             float hR=sR*iw*_haloStr, hG=sG*iw*_haloStr, hB=sB*iw*_haloStr;
-            float hLum = 0.299f*hR + 0.587f*hG + 0.114f*hB;
+            hR = fmaxf(hR,0.0f); hG = fmaxf(hG,0.0f); hB = fmaxf(hB,0.0f);
+            float hMax = fmaxf(hR, fmaxf(hG, hB));
             int o=(y*W+x)*4;
             dst[0] = base[o+0] + hR;
             dst[1] = base[o+1] + hG;
             dst[2] = base[o+2] + hB;
             float ba = base[o+3];
-            dst[3] = (hLum > ba) ? hLum : ba;
+            dst[3] = fmaxf(ba, hMax);
             dst += 4;
         }
     }
@@ -695,6 +707,10 @@ void GenFisheyePlugin::changedParam(const OFX::InstanceChangedArgs& p_Args, cons
         bool linked = true;
         _fovLink->getValueAtTime(p_Args.time, linked);
         _outputFov->setEnabled(!linked);
+    } else if (p_ParamName == kParamHomepage) {
+#ifdef _WIN32
+        ShellExecuteA(NULL, "open", kHomepageURL, NULL, NULL, SW_SHOWNORMAL);
+#endif
     }
 }
 
@@ -817,6 +833,10 @@ void GenFisheyeFactory::describeInContext(OFX::ImageEffectDescriptor& p_Desc, OF
     lensGroup->setLabels(T("Lens", "镜头"), T("Lens", "镜头"), T("Lens", "镜头"));
     OFX::GroupParamDescriptor* fxGroup = p_Desc.defineGroupParam("FX");
     fxGroup->setLabels(T("FX", "特效"), T("FX", "特效"), T("FX", "特效"));
+    // Defined after FX so it renders as the last PLUGIN group (right above the
+    // host's Global Blend / Use Alpha section, which Resolve always appends).
+    OFX::GroupParamDescriptor* aboutGroup = p_Desc.defineGroupParam("VisitEgotv");
+    aboutGroup->setLabels(T("VISIT EGOTV", "访问EGOTV"), T("VISIT EGOTV", "访问EGOTV"), T("VISIT EGOTV", "访问EGOTV"));
 
     // ---- Group: Lens (projection + render quality) ----
     {
@@ -938,7 +958,7 @@ void GenFisheyeFactory::describeInContext(OFX::ImageEffectDescriptor& p_Desc, OF
         OFX::DoubleParamDescriptor* p = p_Desc.defineDoubleParam(kParamHaloStrength);
         p->setLabels(T("Halo Strength", "光晕强度"), T("Halo Strength", "光晕强度"), T("Halo Strength", "光晕强度"));
         p->setHint(T("Brightness of the spectral rim halo. 0 disables the halo passes.", "光谱球边光晕的亮度。0 关闭光晕。"));
-        p->setDefault(0.5); p->setRange(0.0, 2.0); p->setDisplayRange(0.0, 2.0); p->setIncrement(0.01);
+        p->setDefault(0.5); p->setRange(0.0, 4.0); p->setDisplayRange(0.0, 4.0); p->setIncrement(0.01);
         p->setParent(*fxGroup);
     }
     {
@@ -954,6 +974,15 @@ void GenFisheyeFactory::describeInContext(OFX::ImageEffectDescriptor& p_Desc, OF
         p->setHint(T("Rainbow colour separation of the halo. 0 = white halo.", "光晕的彩虹色分离（0=白）。在模糊之后上色以保持可见。"));
         p->setDefault(0.5); p->setRange(0.0, 1.0); p->setDisplayRange(0.0, 1.0); p->setIncrement(0.01);
         p->setParent(*fxGroup);
+    }
+    {
+        OFX::PushButtonParamDescriptor* b = p_Desc.definePushButtonParam(kParamHomepage);
+        b->setLabels(T("Open Homepage", "打开主页"),
+                     T("Open Homepage", "打开主页"),
+                     T("Open Homepage", "打开主页"));
+        b->setHint(T("Open the egotv homepage in your browser.",
+                     "在浏览器中打开 egotv 主页。"));
+        b->setParent(*aboutGroup);
     }
 }
 

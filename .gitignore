@@ -33,3 +33,6 @@ Thumbs.db
 
 # Design-reference screenshots (not tracked)
 bug_imgs/
+
+# Release artifact zip (regenerable; the installer scripts under publish/ ARE tracked)
+publish/*.zip

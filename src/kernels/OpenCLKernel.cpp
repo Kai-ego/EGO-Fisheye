@@ -165,7 +165,8 @@ inline float vignette_factor(float rho, float amount) {
 }
 
 inline float fx_ramp(float rho, float amount, float scale) {
-    return amount * rho * rho * scale;
+    float r = (rho > 1.0f) ? 1.0f : rho;
+    return amount * r * r * scale;
 }
 )CLC"
 // Split into two adjacent literals: MSVC caps a single string literal at
@@ -329,6 +330,12 @@ __kernel void GenFisheyeOpticsKernel(
         rr=(swR>1e-6f)?sR/swR:0.f; gg=(swG>1e-6f)?sG/swG:0.f; bb=(swB>1e-6f)?sB/swB:0.f;
     }
     float aa = sample_channel(base,W,H,fx,fy,3,0);
+    // Premult-clean coverage gate: zero rgb outside the circle (aa==0) -> no
+    // rgb-without-alpha -> no 0/0 NaN under HDR/CM unpremult, and no leaked
+    // content (incl. negative HDR values). Inside (aa>0) rgb passes through
+    // UNCLAMPED so HDR highlights >1 are preserved.
+    float gate = (aa > 0.0f) ? 1.0f : 0.0f;
+    rr *= gate; gg *= gate; bb *= gate;
     int o=(y*W+x)*4;
     out[o]=rr; out[o+1]=gg; out[o+2]=bb; out[o+3]=aa;
 }
@@ -340,7 +347,8 @@ inline float gaussian_weight(float x, float sigma) {
 }
 
 inline float halo_rim_mask(float rho) {
-    float t = (rho - 0.7f) / 0.3f;
+    // Band [0.85,1.0] (was [0.7,1.0]) — dominant halo-width control; ~half width.
+    float t = (rho - 0.85f) / 0.15f;
     if (t < 0.0f) t = 0.0f;
     if (t > 1.0f) t = 1.0f;
     return t * t * (3.0f - 2.0f * t);
@@ -424,13 +432,12 @@ __kernel void GenFisheyeHaloBlurVCompositeKernel(
     }
     float iw = (wsum>1e-6f)?1.0f/wsum:0.0f;
     float hR=sR*iw*strength, hG=sG*iw*strength, hB=sB*iw*strength;
-    float hLum = 0.299f*hR + 0.587f*hG + 0.114f*hB;
+    hR = fmax(hR,0.0f); hG = fmax(hG,0.0f); hB = fmax(hB,0.0f);
+    float hMax = fmax(hR, fmax(hG, hB));
     int o=(y*W+x)*4;
-    out[o+0] = base[o+0] + hR;
-    out[o+1] = base[o+1] + hG;
-    out[o+2] = base[o+2] + hB;
-    float ba = base[o+3];
-    out[o+3] = (hLum > ba) ? hLum : ba;
+    out[o+0]=base[o+0]+hR; out[o+1]=base[o+1]+hG; out[o+2]=base[o+2]+hB;
+    float ba=base[o+3];
+    out[o+3]=fmax(ba, hMax);
 }
 )CLC";
 

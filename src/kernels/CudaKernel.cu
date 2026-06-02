@@ -189,6 +189,12 @@ __global__ void GenFisheyeOpticsKernel(
         rr=(swR>1e-6f)?sR/swR:0.f; gg=(swG>1e-6f)?sG/swG:0.f; bb=(swB>1e-6f)?sB/swB:0.f;
     }
     float aa = sample_channel(base,W,H,fx,fy,3,0);
+    // Premult-clean coverage gate: zero rgb outside the circle (aa==0) -> no
+    // rgb-without-alpha -> no 0/0 NaN under HDR/CM unpremult, and no leaked
+    // content (incl. negative HDR values). Inside (aa>0) rgb passes through
+    // UNCLAMPED so HDR highlights >1 are preserved.
+    float gate = (aa > 0.0f) ? 1.0f : 0.0f;
+    rr *= gate; gg *= gate; bb *= gate;
     int o=(y*W+x)*4;
     out[o]=rr; out[o+1]=gg; out[o+2]=bb; out[o+3]=aa;
 }
@@ -282,13 +288,16 @@ __global__ void GenFisheyeHaloBlurVCompositeKernel(
     }
     float iw = (wsum>1e-6f)?1.0f/wsum:0.0f;
     float hR=sR*iw*strength, hG=sG*iw*strength, hB=sB*iw*strength;
-    float hLum = 0.299f*hR + 0.587f*hG + 0.114f*hB;
+    hR = fmaxf(hR,0.0f); hG = fmaxf(hG,0.0f); hB = fmaxf(hB,0.0f);
+    // Channel-max (not luma) so a >= every rgb channel -> premult-clean. Outside
+    // the circle base=0, so out.rgb = halo spill, out.a = max channel >= rgb.
+    float hMax = fmaxf(hR, fmaxf(hG, hB));
     int o=(y*W+x)*4;
     out[o+0] = base[o+0] + hR;
     out[o+1] = base[o+1] + hG;
     out[o+2] = base[o+2] + hB;
     float ba = base[o+3];
-    out[o+3] = (hLum > ba) ? hLum : ba;
+    out[o+3] = fmaxf(ba, hMax);
 }
 
 extern "C" void RunGenFisheyeHaloExtract(

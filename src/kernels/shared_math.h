@@ -173,15 +173,19 @@ DLF_DEV_HOST float vignette_factor(float rho, float amount) {
     return (v < 0.0f) ? 0.0f : v;
 }
 
-// rho^2 ramp scaled by `scale`: 0 at centre, amount*scale at rho=1.
-// Used for both CA (scale in normalised u/v) and edge softness (scale in px).
+// rho^2 ramp scaled by `scale`: 0 at centre, amount*scale at rho>=1 (clamped).
+// Clamping at the rim stops caPx/blurPx exploding by rho^2 in the frame corners
+// (outside the circle), which flung the optics smear far past the rim.
 DLF_DEV_HOST float fx_ramp(float rho, float amount, float scale) {
-    return amount * rho * rho * scale;
+    float r = (rho > 1.0f) ? 1.0f : rho;
+    return amount * r * r * scale;
 }
 
-// Halo rim gate: smoothstep(0.7, 1.0, rho). 0 below 0.7, 1 at 1.0.
+// Halo rim gate: smoothstep(0.85, 1.0, rho). 0 below 0.85, 1 at 1.0. This band
+// is the DOMINANT halo-width control (radiusPx is only the outer feather);
+// narrower band [0.85,1.0] (was [0.7,1.0]) ~halves the visible halo width.
 DLF_DEV_HOST float halo_rim_mask(float rho) {
-    float t = (rho - 0.7f) / 0.3f;
+    float t = (rho - 0.85f) / 0.15f;
     if (t < 0.0f) t = 0.0f;
     if (t > 1.0f) t = 1.0f;
     return t * t * (3.0f - 2.0f * t);

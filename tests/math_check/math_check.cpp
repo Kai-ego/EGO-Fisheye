@@ -112,9 +112,10 @@ int main() {
     check("vignette_factor(1,1) -> 0",        vignette_factor(1.0f, 1.0f), 0.0f, 1e-6f);
     check("fx_ramp(0,..) -> 0",               fx_ramp(0.0f, 0.5f, 10.0f), 0.0f, 1e-6f);
     check("fx_ramp(1,0.5,10) -> 5",           fx_ramp(1.0f, 0.5f, 10.0f), 5.0f, 1e-5f);
-    check("halo_rim_mask(0.7) -> 0",          halo_rim_mask(0.7f), 0.0f, 1e-6f);
+    check("fx_ramp(2,0.5,10) clamped -> 5",   fx_ramp(2.0f, 0.5f, 10.0f), 5.0f, 1e-5f);
+    check("halo_rim_mask(0.85) -> 0",         halo_rim_mask(0.85f), 0.0f, 1e-6f);
     check("halo_rim_mask(1.0) -> 1",          halo_rim_mask(1.0f), 1.0f, 1e-6f);
-    check("halo_rim_mask(0.85) -> 0.5",       halo_rim_mask(0.85f), 0.5f, 1e-5f);
+    check("halo_rim_mask(0.925) -> 0.5",      halo_rim_mask(0.925f), 0.5f, 1e-5f);
     check("halo_bright(0.5,0.75) -> 0",       halo_bright(0.5f, 0.75f), 0.0f, 1e-6f);
     check("halo_bright(0.9,0.75) -> 0.15",    halo_bright(0.9f, 0.75f), 0.15f, 1e-5f);
 

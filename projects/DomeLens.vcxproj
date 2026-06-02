@@ -82,9 +82,10 @@
     </Link>
     <PostBuildEvent>
       <Message>Creating bundle...</Message>
-      <Command>if not exist "$(OutDir)Fisheye.egotv.ofx.bundle\Contents\Resources" mkdir "$(OutDir)Fisheye.egotv.ofx.bundle\Contents\Resources"
-if not exist "$(OutDir)Fisheye.egotv.ofx.bundle\Contents\Win64" mkdir "$(OutDir)Fisheye.egotv.ofx.bundle\Contents\Win64"
-copy /Y "$(TargetPath)" /B "$(OutDir)Fisheye.egotv.ofx.bundle\Contents\Win64\Fisheye.egotv.ofx" /B
+      <Command>if not exist "$(OutDir)EgoFX.Fisheye.ofx.bundle\Contents\Resources" mkdir "$(OutDir)EgoFX.Fisheye.ofx.bundle\Contents\Resources"
+if not exist "$(OutDir)EgoFX.Fisheye.ofx.bundle\Contents\Win64" mkdir "$(OutDir)EgoFX.Fisheye.ofx.bundle\Contents\Win64"
+copy /Y "$(TargetPath)" /B "$(OutDir)EgoFX.Fisheye.ofx.bundle\Contents\Win64\EgoFX.Fisheye.ofx" /B
+copy /Y "$(ProjectDir)..\resources\*.png" "$(OutDir)EgoFX.Fisheye.ofx.bundle\Contents\Resources"
 </Command>
     </PostBuildEvent>
     <CudaCompile>
@@ -114,9 +115,10 @@ copy /Y "$(TargetPath)" /B "$(OutDir)Fisheye.egotv.ofx.bundle\Contents\Win64\Fis
     </Link>
     <PostBuildEvent>
       <Message>Creating bundle...</Message>
-      <Command>if not exist "$(OutDir)Fisheye.egotv.ofx.bundle\Contents\Resources" mkdir "$(OutDir)Fisheye.egotv.ofx.bundle\Contents\Resources"
-if not exist "$(OutDir)Fisheye.egotv.ofx.bundle\Contents\Win64" mkdir "$(OutDir)Fisheye.egotv.ofx.bundle\Contents\Win64"
-copy /Y "$(TargetPath)" /B "$(OutDir)Fisheye.egotv.ofx.bundle\Contents\Win64\Fisheye.egotv.ofx" /B
+      <Command>if not exist "$(OutDir)EgoFX.Fisheye.ofx.bundle\Contents\Resources" mkdir "$(OutDir)EgoFX.Fisheye.ofx.bundle\Contents\Resources"
+if not exist "$(OutDir)EgoFX.Fisheye.ofx.bundle\Contents\Win64" mkdir "$(OutDir)EgoFX.Fisheye.ofx.bundle\Contents\Win64"
+copy /Y "$(TargetPath)" /B "$(OutDir)EgoFX.Fisheye.ofx.bundle\Contents\Win64\EgoFX.Fisheye.ofx" /B
+copy /Y "$(ProjectDir)..\resources\*.png" "$(OutDir)EgoFX.Fisheye.ofx.bundle\Contents\Resources"
 </Command>
     </PostBuildEvent>
     <CudaCompile>

@@ -1,0 +1,62 @@
+EGO Fisheye - OpenFX plugin for DaVinci Resolve (v1.0, Windows x64)
+====================================================================
+
+Reprojects ordinary wide footage into a circular fisheye and synthesises the
+peripheral ring, with optical extras (chromatic aberration, edge blur,
+vignette, spectral rim halo). The UI follows DaVinci Resolve's language
+(Chinese / English) automatically.
+
+
+-------------------------------- English ---------------------------------
+
+REQUIREMENT: DaVinci Resolve STUDIO (the free version does not load
+third-party OpenFX plugins). Tested on Resolve 20. Windows x64. Works on
+NVIDIA (CUDA), AMD/Intel (OpenCL), or CPU - an NVIDIA card is NOT required.
+
+INSTALL
+  1. Close DaVinci Resolve.
+  2. Right-click "install.bat" -> Run as administrator
+     (or just double-click it; it will ask for administrator rights).
+  3. When it says [OK] Installed, start DaVinci Resolve Studio.
+  4. Find it in the Effects library:  OpenFX > EgoFX > EGO Fisheye > Fisheye
+
+UNINSTALL
+  Run "uninstall.bat" as administrator.
+
+INSTALL LOCATION
+  %CommonProgramFiles%\OFX\Plugins\EgoFX.Fisheye.ofx.bundle
+  (normally  C:\Program Files\Common Files\OFX\Plugins )
+  This is a system folder, so administrator rights are required.
+
+NOTE
+  Windows may show a SmartScreen / "unknown publisher" prompt for the .bat
+  because it is not code-signed. Choose "More info" -> "Run anyway".
+  The plugin itself is a standard OpenFX bundle; nothing is installed
+  anywhere else and there is no background process.
+
+
+--------------------------------- 中文 -----------------------------------
+
+要求：DaVinci Resolve Studio（付费版）。免费版不加载第三方 OpenFX 插件。
+已在 Resolve 20 测试。Windows x64。支持 NVIDIA（CUDA）、AMD/Intel（OpenCL）
+或纯 CPU 运行——不需要 N 卡。
+
+安装
+  1. 关闭 DaVinci Resolve。
+  2. 右键 “install.bat” → 以管理员身份运行
+     （或直接双击，它会弹出 UAC 请求管理员权限）。
+  3. 看到 [OK] Installed 后，启动 DaVinci Resolve Studio。
+  4. 在特效库里找：OpenFX > EgoFX > EGO Fisheye > Fisheye
+
+卸载
+  以管理员身份运行 “uninstall.bat”。
+
+安装位置
+  %CommonProgramFiles%\OFX\Plugins\EgoFX.Fisheye.ofx.bundle
+  （一般是  C:\Program Files\Common Files\OFX\Plugins ）
+  这是系统目录，所以需要管理员权限。
+
+说明
+  因为 .bat 没有做代码签名，Windows 可能弹 SmartScreen /“未知发布者”提示，
+  选“更多信息”→“仍要运行”即可。插件本体就是标准 OpenFX bundle，不会在别处
+  安装任何东西，也没有后台进程。

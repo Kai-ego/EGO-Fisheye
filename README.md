@@ -1,18 +1,18 @@
-# egotv.Fisheye — OFX fisheye effect for DaVinci Resolve (v2.3.1)
+# EGO Fisheye — OFX fisheye effect for DaVinci Resolve (v1.0, Windows)
 
 GPU fisheye effect for DaVinci Resolve. A single plugin that reprojects ordinary wide footage into a physically-faithful circular fisheye and synthesises the peripheral ring the source lens never captured, then layers optical imperfections (chromatic aberration, edge blur, vignette, spectral rim halo) for a real-lens look.
 
-**Plugin:** "egotv.Fisheye" under **OpenFX > egotv**. Identifier `com.egotv.fisheye`. Bundle `Fisheye.egotv.ofx.bundle`. (Internal source/project names are still "DomeLens".)
+**Plugin:** appears as **OpenFX > EgoFX > EGO Fisheye > Fisheye**. Identifier `com.egotv.fisheye`. Bundle `EgoFX.Fisheye.ofx.bundle`. (Internal source/project names remain "DomeLens"; the OFX *internal* version is frozen at 2.0 so Resolve keeps the plugin identity — the public release version is 1.0.)
 
-> v2.0.0 replaced the old dual **Fisheye (pow)** + **Sphere (Taylor)** effects with this single reprojecting fisheye. v2.1.0 added the optical post-fx layer. v2.2.0 reorganises the UI into Lens / FX groups, adds lens presets + an Edge Fill mode + a Quality preset, raises the Edge Blur ceiling, and makes Edge Blur achromatic. v2.3.0 adds a bilingual (Simplified Chinese / English) UI.
+> **v1.0 is the first official public release (Windows).** Earlier v1.x / v2.x git tags were internal test/debug iterations and have been retired.
 
-**Language:** the parameter UI is bilingual and auto-selected — it follows **DaVinci Resolve's** UI language (read from Resolve's own log), falling back to the **Windows** system language if that can't be determined. The effect name "egotv.Fisheye" and group "egotv" stay English. Detection happens once when the effect is described; switch Resolve's language and relaunch to change it.
+**Language:** the parameter UI is bilingual and auto-selected — it follows **DaVinci Resolve's** UI language (read from Resolve's own log), falling back to the **Windows** system language if that can't be determined. The brand text (EgoFX / EGO Fisheye / Fisheye) stays as-is. Detection happens once when the effect is described; switch Resolve's language and relaunch to change it.
 
 ## How it works
 
 1. **Geometry (1 pass):** each output pixel maps screen→circle (decoupled `Circle Scale`), inverts the equisolid projection to a world ray angle, and reprojects onto the source sensor (rectilinear). Pixels inside the reprojected source rectangle sample real content; pixels outside form a **synthetic outer ring** (`Edge Fill`: Mirror reflects the source edge inward, or Edge Stretch smears the boundary pixel outward). `Vignette` is applied here.
-2. **Optics (post pass, when CA or Edge Blur > 0):** screen-space chromatic aberration (Simple R/B split or Spectral 9-wavelength rainbow) and a 17-tap gaussian-disk edge blur, both ramped by `rho²` (zero at centre, strongest at rim). The edge blur is **achromatic** — it no longer feeds the spectral spread, so blur with CA = 0 adds no colour.
-3. **Halo (3 passes, when Halo Strength > 0):** bright content is extracted (shared full-circle bright buffer), blurred with a separable Gaussian, spectrally tinted *after* the blur, rim-gated, and composited additively — the bright spectral rim glow.
+2. **Optics (post pass, when CA or Edge Blur > 0):** screen-space chromatic aberration (Simple R/B split or Spectral 9-wavelength rainbow) and a 17-tap gaussian-disk edge blur, both ramped by `rho²` (zero at centre, strongest at rim). Edge blur is **achromatic**. Output is premult-clean — outside the circle is forced to transparent black via a coverage gate, while inside, HDR highlights above 1.0 pass through unclamped (safe under DaVinci Color Management + HDR).
+3. **Halo (3 passes, when Halo Strength > 0):** bright rim content is extracted (a tight rim band), blurred with a separable Gaussian, spectrally tinted *after* the blur, and composited additively — the bright spectral rim glow. The composite only ever adds light.
 
 Source FOV < output FOV means the periphery is synthesised; for a clean result keep **Link Output to Source FOV** on (the circle then shows exactly the source FOV). A true 8mm/180° fisheye source needs no synthesis.
 
@@ -20,18 +20,21 @@ Source FOV < output FOV means the periphery is synthesised; for a clean result k
 
 ## Requirements
 
-- DaVinci Resolve 20 or newer (Studio or free)
-- Windows x64
-- For the CUDA backend: NVIDIA GPU + recent driver
+- **DaVinci Resolve Studio** — the free DaVinci Resolve does **not** load third-party OpenFX plugins. Tested on Resolve 20.
+- Windows x64.
+- **No NVIDIA card required.** Runs on NVIDIA (CUDA), AMD/Intel (OpenCL), or CPU — whichever GPU-processing mode Resolve is in. (GPU strongly recommended for real-time.)
 
 ## Installation
 
-1. Close DaVinci Resolve.
-2. **Upgrading from any older build:** delete the old `DomeLens.ofx.bundle` from the plugins folder (the bundle was renamed in v2.3.1; leaving it would show a stale duplicate effect).
-3. Copy `Fisheye.egotv.ofx.bundle` (from `projects/x64/Release/` after build) to `C:\Program Files\Common Files\OFX\Plugins\` (requires administrator).
-4. Launch Resolve. The effect appears under **Edit / Color / Fusion > OpenFX > egotv > egotv.Fisheye**.
+Use the release package `EGO_Fisheye_1.0_Windows.zip`:
 
-Parameters are organised into two collapsible groups, **Lens** and **FX**. (DaVinci renders OFX groups as collapsible sections, not tabs.)
+1. Close DaVinci Resolve completely.
+2. Extract the zip, then right-click **`install.bat` → Run as administrator** (it self-elevates and refuses to run while Resolve is open).
+3. Start DaVinci Resolve Studio. The effect is under **OpenFX > EgoFX > EGO Fisheye > Fisheye**.
+
+To uninstall, run **`uninstall.bat`** as administrator. (The installer auto-removes older builds named `DomeLens.ofx.bundle` / `Fisheye.egotv.ofx.bundle`.)
+
+Manual install (alternative): copy `EgoFX.Fisheye.ofx.bundle` to `C:\Program Files\Common Files\OFX\Plugins\` (requires administrator). Parameters are organised into collapsible groups (**Lens** / **FX**) — DaVinci renders OFX groups as collapsible sections, not tabs.
 
 ## Parameters
 
@@ -54,11 +57,11 @@ Parameters are organised into two collapsible groups, **Lens** and **FX**. (DaVi
 | CA Mode | Simple / Spectral | Spectral | Simple = R/B split; Spectral = smooth 9-wavelength rainbow |
 | Edge Blur | 0 – 3 | 0.10 | Achromatic resolution falloff toward the rim (17-tap gaussian disk). Max ≈ 3% of the short side |
 | Vignette | 0 – 1 | 0.20 | Radial darkening toward the rim |
-| Halo Strength | 0 – 2 | 0.5 | Spectral rim-glow brightness. **0 disables the halo passes** |
+| Halo Strength | 0 – 4 | 0.5 | Spectral rim-glow brightness. **0 disables the halo passes** |
 | Halo Threshold | 0 – 1 | 0.75 | Brightness above which rim content blooms |
 | Halo Spectral | 0 – 1 | 0.5 | Rainbow colour separation of the halo (0 = white). Applied after the blur so it stays visible |
 
-Output is pre-multiplied RGBA; outside the circle is transparent black (the halo glow can spill slightly past the rim).
+A **Visit egotv** group with an **Open Homepage** button sits at the bottom (opens the egotv homepage in your browser). Output is pre-multiplied RGBA; outside the circle is transparent black.
 
 ## Build from source
 
@@ -66,23 +69,20 @@ Output is pre-multiplied RGBA; outside the circle is transparent black (the halo
 - CUDA Toolkit 12.6
 - Windows SDK 10.0.22xxx
 
-Open `projects/DomeLens.sln`, set Release / x64, Build. Bundle appears at `projects/x64/Release/DomeLens.ofx.bundle`. Design docs and plans in `docs/superpowers/`.
+Open `projects/DomeLens.sln`, set Release / x64, Build. The bundle appears at `projects/x64/Release/EgoFX.Fisheye.ofx.bundle`. Effect icon source is in `resources/` (copied into the bundle by the PostBuild step). Design docs/plans in `docs/superpowers/`; the cross-project OFX guide is `../docs/ofx_workflow_guide.md`.
 
-Backends: CUDA / OpenCL / CPU (Windows x64), kept logically identical. A standalone `tests/math_check` verifies the projection + optics helper math. **Note:** the build's PostBuildEvent copy into the bundle can be silently skipped on incremental builds — after building, confirm `projects/x64/Release/DomeLens.ofx.bundle/Contents/Win64/DomeLens.ofx` is freshly timestamped (or use `/t:Rebuild`).
+Backends: CUDA / OpenCL / CPU (Windows x64), kept logically identical. A standalone `tests/math_check` verifies the projection + optics helper math (not in the main solution — rebuild it separately). **Note:** the PostBuildEvent copy into the bundle can be silently skipped on incremental builds — after building, confirm `projects/x64/Release/EgoFX.Fisheye.ofx.bundle/Contents/Win64/EgoFX.Fisheye.ofx` is freshly timestamped (or use `/t:Rebuild`).
 
 ## Changelog
 
-- **v2.3.1** — Rebrand: effect "egotv.Fisheye" under group "egotv", identifier `com.egotv.fisheye`, bundle `Fisheye.egotv.ofx.bundle`. No functional change. (Internal source/project names remain "DomeLens".)
-- **v2.3.0** — Bilingual (Simplified Chinese / English) parameter UI, auto-selected: follows DaVinci Resolve's UI language (parsed from Resolve's log via a share-mode read), falling back to the Windows system language. Effect name / group stay English. Compiled with `/utf-8` so the Chinese labels are emitted as UTF-8.
-- **v2.2.0** — UI grouped into collapsible **Lens** / **FX** sections. Added full-frame lens presets (10/12/16/18/20/24/28mm; 24mm merged with iPhone Main). New **Edge Fill** mode (Mirror / Edge Stretch). New **Quality** preset replacing the separate Sampling Mode + Supersampling controls. **Edge Blur** ceiling raised 1→3 and its disk densified to 17 taps (smooth at large radius); Edge Blur made **achromatic** (decoupled from the spectral CA spread).
-- **v2.1.0** — Optical post-fx: lateral chromatic aberration (Simple/Spectral), gaussian-disk edge blur, radial vignette, content-driven spectral rim halo (separable-gaussian multi-pass, skipped when off). Dropped the Ring Style / Ring Falloff / Halo Size controls.
-- **v2.0.0** — Replaced the dual pow-Fisheye + Taylor-Sphere effects with a single Generative Fisheye: rectilinear→equisolid reprojection, synthetic mirror ring (screen-space, rim-anchored), Output FOV decoupled from Source FOV, FOV link toggle. Baseline source iPhone Ultra Wide (120°).
+- **v1.0 (2026-06) — first official Windows release.** Single reprojecting fisheye (rectilinear → equisolid) with a synthetic outer ring (Mirror / Edge Stretch), 9 source-lens presets, decoupled Output FOV, Quality preset, and the optical layer (chromatic aberration Simple/Spectral, achromatic 17-tap edge blur, vignette, spectral rim halo). Bilingual (Simplified Chinese / English) UI that follows Resolve's language. **HDR / YRGB Color-Managed safe:** the optical post-passes are premult-clean (coverage gate zeroes outside the circle while preserving HDR highlights inside; halo adds light only), fixing the white-block / outside-the-sphere artefacts. Runs on NVIDIA (CUDA), AMD/Intel (OpenCL), or CPU. Custom effect thumbnail and a homepage button. Shipped as a zip with a self-elevating installer.
+  - *(Built on internal dev iterations previously tagged v2.0–v2.4; those test/debug tags have been retired in favour of this 1.0.)*
 
 ## License
 
-TBD — set by project owner before public release.
+Free to use. (Formal license text TBD by the author before wider distribution.)
 
 ## Roadmap
 
+- **macOS (Metal) backend** — feasible without paying Apple (ad-hoc signing + quarantine strip; build via free CI). The vendored OFX SDK already exposes the Metal path; the GPU kernels are arithmetic-only and translate to MSL. Planned as a separate effort.
 - CA refinement (edge-aware, purple-leaning) + lens-flare ghosts — prototyped on the parked `feat/ca-ghost` branch, not yet shipped.
-- Mac / Metal backend.
