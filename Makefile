@@ -3,14 +3,19 @@
 UNAME_SYSTEM := $(shell uname -s)
 
 SDK = vendor/openfx-sdk
-CXXFLAGS = -std=c++14 -fvisibility=hidden -O2 -DNDEBUG \
+# NOTE: do NOT add -fvisibility=hidden. The OFX entry points (OfxGetNumberOfPlugins,
+# OfxGetPlugin, OfxSetHost) are declared `extern` with NO visibility("default")
+# attribute on non-Windows (see ofxCore.h). With -fvisibility=hidden they get
+# hidden -> the host dlopen()s the bundle but can't find the entry points ->
+# "Failed to load". Default visibility keeps them exported.
+CXXFLAGS = -std=c++14 -O2 -DNDEBUG \
            -DCL_SILENCE_DEPRECATION -Wno-deprecated-declarations \
            -I$(SDK)/OpenFX-1.4/include -I$(SDK)/Support/include
 
 ifeq ($(UNAME_SYSTEM), Darwin)
     ARCH_FLAGS = -arch arm64 -arch x86_64
     CXXFLAGS  += $(ARCH_FLAGS)
-    LDFLAGS = -bundle -fvisibility=hidden -F/Library/Frameworks \
+    LDFLAGS = -bundle -F/Library/Frameworks \
               -framework OpenCL -framework Metal -framework Foundation -framework AppKit \
               $(ARCH_FLAGS)
     BUNDLE = EgoFX.Fisheye.ofx.bundle
