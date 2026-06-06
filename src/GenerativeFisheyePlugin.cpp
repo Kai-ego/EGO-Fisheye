@@ -97,9 +97,8 @@ static const char* T(const char* en, const char* zh) { return isZh() ? zh : en; 
 #define kParamHaloThreshold   "haloThreshold"
 #define kParamHaloSpectral    "haloSpectral"
 #define kParamHomepage        "homepage"
-// Homepage opened by the button. Temporary Bilibili page; swap this one line when
-// the linktree-style site is up.
-#define kHomepageURL          "https://space.bilibili.com/697793"
+// Homepage opened by the button. Points at the EGOTV landing/linktree site.
+#define kHomepageURL          "https://www.egotvkai.com/"
 
 // Preset diagonal FOV (degrees), FOV descending. Full-frame diag 43.27mm.
 // 0=FF10mm 1=FF12mm 2=iPhone UltraWide 3=FF16 4=FF18 5=FF20 6=iPhoneMain/FF24 7=FF28 8=Custom.

@@ -73,7 +73,7 @@ Parameters are organised into collapsible groups (**Lens** / **FX**) — DaVinci
 | Halo Threshold | 0 – 1 | 0.75 | Brightness above which rim content blooms |
 | Halo Spectral | 0 – 1 | 0.5 | Rainbow colour separation of the halo (0 = white). Applied after the blur so it stays visible |
 
-A **Visit egotv** group with an **Open Homepage** button sits at the bottom (opens the egotv homepage in your browser — *currently a temporary Bilibili URL; will move to a linktree*). Output is pre-multiplied RGBA; outside the circle is transparent black.
+A **Visit egotv** group with an **Open Homepage** button sits at the bottom (opens the EGOTV site `https://www.egotvkai.com/` in your browser). Output is pre-multiplied RGBA; outside the circle is transparent black.
 
 ## Build from source
 
@@ -99,5 +99,5 @@ Free to use. (Formal license text TBD by the author before wider distribution.)
 
 ## Roadmap
 
-- **Homepage link** — the Open Homepage button currently points at a temporary Bilibili URL; it will move to a permanent linktree (one-line change to `kHomepageURL`).
+- **Homepage link** — the Open Homepage button opens the EGOTV site `https://www.egotvkai.com/`, set via `kHomepageURL`.
 - CA refinement (edge-aware, purple-leaning) + lens-flare ghosts — prototyped on the parked `feat/ca-ghost` branch, not yet shipped.
